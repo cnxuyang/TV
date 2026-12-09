@@ -1,82 +1,86 @@
 package com.fongmi.android.tv.utils;
 
 import android.net.Uri;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
 import android.text.TextUtils;
+import android.text.style.ClickableSpan;
 
-import com.fongmi.android.tv.api.ApiConfig;
+import com.fongmi.android.tv.api.config.RuleConfig;
+import com.fongmi.android.tv.bean.Result;
 import com.fongmi.android.tv.bean.Rule;
-import com.github.catvod.crawler.SpiderDebug;
+import com.fongmi.android.tv.player.extractor.Source;
+import com.github.catvod.utils.Json;
+import com.github.catvod.utils.Trans;
+import com.github.catvod.utils.UriUtil;
 import com.github.catvod.utils.Util;
 
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
+import java.util.function.Function;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class Sniffer {
 
-    public static final String CHROME = "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Safari/537.36";
-    public static final Pattern RULE = Pattern.compile("http((?!http).){12,}?\\.(m3u8|mp4|flv|avi|mkv|rm|wmv|mpg|m4a|mp3)\\?.*|http((?!http).){12,}\\.(m3u8|mp4|flv|avi|mkv|rm|wmv|mpg|m4a|mp3)|http((?!http).)*?video/tos*");
-    public static final List<String> PUSH = Arrays.asList("smb", "http", "https", "thunder", "magnet", "ed2k", "ftp", "mitv", "jianpian");
-    public static final List<String> THUNDER = Arrays.asList("thunder", "magnet", "ed2k", "ftp");
+    public static final Pattern CLICKER = Pattern.compile("\\[a=cr:(\\{.*?\\})\\/](.*?)\\[\\/a]");
+    public static final Pattern AI_PUSH = Pattern.compile("(https?|ftp|thunder|magnet|ed2k|video|webview|push):\\S+", Pattern.CASE_INSENSITIVE);
+    public static final Pattern SNIFFER = Pattern.compile("https?://[^\\s]{12,}\\.(?:m3u8|mp4|mkv|flv|mp3|m4a|aac|mpd)|https?://.*?video/tos[^\\s]*|rtmp:[^\\s]+");
 
-    public static boolean isPush(Uri uri) {
-        return PUSH.contains(uri.getScheme());
-    }
-
-    public static boolean isThunder(String url) {
-        return THUNDER.contains(Util.scheme(url)) || isTorrent(url);
-    }
-
-    public static boolean isTorrent(String url) {
-        return url.split(";")[0].endsWith(".torrent");
-    }
-
-    public static boolean isAds(Uri uri) {
-        for (String regex : getRegex(uri)) if (regex.contains("#EXTINF")) return true;
-        return false;
+    public static String getUrl(String text) {
+        if (Source.isPush(text) || "video".equals(UriUtil.scheme(text)) || UrlUtil.isWebView(text) || Json.isObj(text)) return text;
+        Matcher m = AI_PUSH.matcher(text);
+        if (!m.find()) return text;
+        String url = m.group(0);
+        if (text.contains("$") && (text.substring(0, m.start()).contains("$") || m.find())) return text;
+        return url;
     }
 
     public static boolean isVideoFormat(String url) {
-        return isVideoFormat(url, new HashMap<>());
+        return isVideoFormat(url, getRule(UriUtil.uri(url)));
     }
 
-    public static boolean isVideoFormat(String url, Map<String, String> headers) {
-        SpiderDebug.log(url);
-        if (matchOrContain(url)) return true;
-        if (headers.containsKey("Accept") && headers.get("Accept").startsWith("image")) return false;
-        if (url.contains("url=http") || url.contains("v=http") || url.contains(".css") || url.contains(".html")) return false;
-        return match(url) || RULE.matcher(url).find();
+    static boolean isVideoFormat(String url, Rule rule) {
+        for (String exclude : rule.getExclude()) if (url.contains(exclude)) return false;
+        for (Pattern exclude : rule.getExcludePatterns()) if (exclude.matcher(url).find()) return false;
+        for (String regex : rule.getRegex()) if (url.contains(regex)) return true;
+        for (Pattern regex : rule.getRegexPatterns()) if (regex.matcher(url).find()) return true;
+        String path = UriUtil.stripQueryAndFragment(url);
+        if (url.contains("url=http") || url.contains("v=http") || path.contains(".html")) return false;
+        return SNIFFER.matcher(url).find();
     }
 
-    public static List<String> getRegex() {
-        List<String> regex = new ArrayList<>();
-        for (Rule rule : ApiConfig.get().getRules()) for (String host : rule.getHosts()) if (host.equals("*")) regex.addAll(rule.getRegex());
-        return regex;
+    public static List<String> getScript(Uri uri) {
+        return getRule(uri).getScript();
     }
 
-    public static List<String> getRegex(String key) {
-        for (Rule rule : ApiConfig.get().getRules()) for (String host : rule.getHosts()) if (host.equals(key)) return rule.getRegex();
-        return Collections.emptyList();
+    public static List<String> getClick(Uri uri) {
+        return getRule(uri).getClick();
     }
 
-    public static List<String> getRegex(Uri uri) {
-        if (uri.getHost() == null) return Collections.emptyList();
-        String hosts = TextUtils.join(",", Arrays.asList(Util.host(uri), Util.host(uri.getQueryParameter("url"))));
-        for (Rule rule : ApiConfig.get().getRules()) for (String host : rule.getHosts()) if (hosts.contains(host)) return rule.getRegex();
-        return Collections.emptyList();
+    private static Rule getRule(Uri uri) {
+        if (uri.getHost() == null) return Rule.empty();
+        String hosts = TextUtils.join(",", Arrays.asList(UriUtil.host(uri), UriUtil.host(uri.getQueryParameter("url"))));
+        for (Rule rule : RuleConfig.get().getRules()) for (String host : rule.getHosts()) if (Util.containOrMatch(hosts, host)) return rule;
+        return Rule.empty();
     }
 
-    private static boolean matchOrContain(String url) {
-        for (String regex : getRegex(Uri.parse(url))) return Pattern.compile(regex).matcher(url).find() || url.contains(regex);
-        return false;
+    public static SpannableStringBuilder buildClickable(String text, Function<Result, ClickableSpan> factory) {
+        SpannableStringBuilder span = new SpannableStringBuilder();
+        Matcher matcher = CLICKER.matcher(text);
+        int last = 0;
+        while (matcher.find()) {
+            span.append(text, last, matcher.start());
+            appendClickable(span, matcher, factory);
+            last = matcher.end();
+        }
+        span.append(text, last, text.length());
+        return span;
     }
 
-    private static boolean match(String url) {
-        for (String regex : getRegex()) return Pattern.compile(regex).matcher(url).find();
-        return false;
+    private static void appendClickable(SpannableStringBuilder span, Matcher matcher, Function<Result, ClickableSpan> factory) {
+        int start = span.length();
+        span.append(Trans.s2t(matcher.group(2).trim()));
+        span.setSpan(factory.apply(Result.type(matcher.group(1))), start, span.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
     }
 }

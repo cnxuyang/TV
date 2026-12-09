@@ -2,8 +2,7 @@ package com.fongmi.android.tv.bean;
 
 import android.text.TextUtils;
 
-import com.fongmi.android.tv.utils.Utils;
-import com.google.gson.Gson;
+import com.fongmi.android.tv.App;
 import com.google.gson.annotations.SerializedName;
 import com.google.gson.reflect.TypeToken;
 
@@ -19,13 +18,13 @@ public class Depot {
     private String name;
 
     public static List<Depot> arrayFrom(String str) {
-        Type listType = new TypeToken<List<Depot>>() {}.getType();
-        List<Depot> items = new Gson().fromJson(str, listType);
+        Type listType = TypeToken.getParameterized(List.class, Depot.class).getType();
+        List<Depot> items = App.gson().fromJson(str, listType);
         return items == null ? Collections.emptyList() : items;
     }
 
     public String getUrl() {
-        return TextUtils.isEmpty(url) ? "" : Utils.checkClan(url);
+        return TextUtils.isEmpty(url) ? "" : url;
     }
 
     public String getName() {

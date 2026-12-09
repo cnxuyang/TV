@@ -1,75 +1,58 @@
-# Gson
--keepattributes Signature
--keepattributes *Annotation*
--dontwarn sun.misc.**
--keep class com.google.gson.** { *; }
--keep class * extends com.google.gson.TypeAdapter
--keep class * implements com.google.gson.TypeAdapterFactory
--keep class * implements com.google.gson.JsonSerializer
--keep class * implements com.google.gson.JsonDeserializer
--keepclassmembers,allowobfuscation class * { @com.google.gson.annotations.SerializedName <fields>; }
--keep,allowobfuscation,allowshrinking class com.google.gson.reflect.TypeToken
--keep,allowobfuscation,allowshrinking class * extends com.google.gson.reflect.TypeToken
+# TV
+-keep class androidx.leanback.widget.** { *; }
 
-# SimpleXML
--keep interface org.simpleframework.xml.core.Label { public *; }
--keep class * implements org.simpleframework.xml.core.Label { public *; }
--keep interface org.simpleframework.xml.core.Parameter { public *; }
--keep class * implements org.simpleframework.xml.core.Parameter { public *; }
--keep interface org.simpleframework.xml.core.Extractor { public *; }
--keep class * implements org.simpleframework.xml.core.Extractor { public *; }
--keepclassmembers,allowobfuscation class * { @org.simpleframework.xml.Text <fields>; }
--keepclassmembers,allowobfuscation class * { @org.simpleframework.xml.Path <fields>; }
--keepclassmembers,allowobfuscation class * { @org.simpleframework.xml.ElementList <fields>; }
+-keep class com.fongmi.android.tv.bean.** { *; }
+
+-keep class com.fongmi.android.tv.ui.activity.WebActivity {
+  public static boolean openWeb(java.lang.String);
+  public static java.lang.String getUserAgent();
+}
+
+-keep class androidx.core.content.FileProvider {
+  public static android.net.Uri getUriForFile(android.content.Context, java.lang.String, java.io.File);
+}
+
+# Gson
+-keep class com.google.gson.** { *; }
 
 # OkHttp
 -dontwarn okhttp3.**
 -keep class okio.** { *; }
 -keep class okhttp3.** { *; }
 
-# CatVod
--keep class com.github.catvod.crawler.** { *; }
--keep class * extends com.github.catvod.crawler.Spider
+# SLF4J
+-keep class org.slf4j.** { *; }
 
-# Cling
--keep class org.fourthline.cling.** { *; }
+# Kotlin
+-keep class kotlin.** { *; }
 
-# Cronet
--keep class org.chromium.net.** { *; }
--keep class com.google.net.cronet.** { *; }
+# JUPnP
+-dontwarn org.jupnp.**
+-keep class org.jupnp.** { *; }
 
-# EXO
--keep class org.xmlpull.v1.** { *; }
+# Nano
+-keep class fi.iki.elonen.** { *; }
 
-# IJK
--keep class tv.danmaku.ijk.media.player.** { *; }
-
-# Jianpian
--keep class com.p2p.** { *; }
-
-# Mozilla
+# NewPipeExtractor
 -keep class org.mozilla.javascript.** { *; }
+-keep class org.mozilla.classfile.ClassFileWriter
+-keep class org.schabi.newpipe.extractor.timeago.patterns.** { *; }
+-keep class org.schabi.newpipe.extractor.services.youtube.protos.** { *; }
+-dontwarn org.mozilla.javascript.JavaToJSONConverters
+-dontwarn org.mozilla.javascript.tools.**
+-dontwarn javax.script.**
+-dontwarn jdk.dynalink.**
 
 # Sardine
 -keep class com.thegrizzlylabs.sardineandroid.** { *; }
 
-# Smbj
--keep class com.hierynomus.** { *; }
--keep class net.engio.mbassy.** { *; }
-
 # TVBus
 -keep class com.tvbus.engine.** { *; }
 
-# XunLei
--keep class com.xunlei.downloadlib.** { *; }
-
-# ZLive
--keep class com.sun.jna.** { *; }
--keep class com.east.android.zlive.** { *; }
-
-# Zxing
--keep class com.google.zxing.** { *; }
--keepclassmembers enum * {
-    public static **[] values();
-    public static ** valueOf(java.lang.String);
-}
+# Zxing QRCode ABI
+-keep class com.google.zxing.* { *; }
+-keep class com.google.zxing.common.BitMatrix { *; }
+-keep class com.google.zxing.common.HybridBinarizer { *; }
+-keep class com.google.zxing.qrcode.QRCodeReader { *; }
+-keep class com.google.zxing.qrcode.QRCodeWriter { *; }
+-keep class com.google.zxing.qrcode.decoder.ErrorCorrectionLevel { *; }

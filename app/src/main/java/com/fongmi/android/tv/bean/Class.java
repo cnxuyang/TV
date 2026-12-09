@@ -4,6 +4,10 @@ import android.os.Parcel;
 import android.os.Parcelable;
 import android.text.TextUtils;
 
+import androidx.annotation.Nullable;
+
+import com.fongmi.android.tv.App;
+import com.fongmi.android.tv.impl.Diffable;
 import com.github.catvod.utils.Trans;
 import com.google.gson.annotations.SerializedName;
 
@@ -11,20 +15,19 @@ import org.simpleframework.xml.Attribute;
 import org.simpleframework.xml.Root;
 import org.simpleframework.xml.Text;
 
-import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
+import java.util.Objects;
 
 @Root(strict = false)
-public class Class implements Parcelable {
+public class Class implements Parcelable, Diffable<Class> {
 
     @Attribute(name = "id", required = false)
-    @SerializedName("type_id")
+    @SerializedName(value = "type_id", alternate = "id")
     private String typeId;
 
     @Text
-    @SerializedName("type_name")
+    @SerializedName(value = "type_name", alternate = "name")
     private String typeName;
 
     @SerializedName("type_flag")
@@ -33,10 +36,34 @@ public class Class implements Parcelable {
     @SerializedName("filters")
     private List<Filter> filters;
 
-    private Boolean filter;
-    private boolean activated;
+    @SerializedName("land")
+    private Integer land;
+
+    @SerializedName("circle")
+    private Integer circle;
+
+    @SerializedName("ratio")
+    private Float ratio;
+
+    private boolean filter;
+    private boolean selected;
 
     public Class() {
+    }
+
+    protected Class(Parcel in) {
+        this.typeId = in.readString();
+        this.typeName = in.readString();
+        this.typeFlag = in.readString();
+        this.filter = in.readByte() != 0;
+        this.land = (Integer) in.readValue(Integer.class.getClassLoader());
+        this.circle = (Integer) in.readValue(Integer.class.getClassLoader());
+        this.ratio = (Float) in.readValue(Float.class.getClassLoader());
+        this.selected = in.readByte() != 0;
+    }
+
+    public static Class objectFrom(String json) {
+        return App.gson().fromJson(json, Class.class);
     }
 
     public String getTypeId() {
@@ -71,29 +98,40 @@ public class Class implements Parcelable {
         this.filters = filters;
     }
 
-    public void setFilter(Boolean filter) {
-        this.filter = filter;
+    public int getLand() {
+        return land == null ? 0 : land;
     }
 
-    public Boolean getFilter() {
+    public int getCircle() {
+        return circle == null ? 0 : circle;
+    }
+
+    public float getRatio() {
+        return ratio == null ? 0 : ratio;
+    }
+
+    public boolean getFilter() {
         return filter;
     }
 
-    public boolean isActivated() {
-        return activated;
+    public void setFilter(boolean filter) {
+        this.filter = filter;
     }
 
-    public void setActivated(boolean activated) {
-        this.activated = activated;
+    public boolean isSelected() {
+        return selected;
     }
 
-    public boolean toggleFilter() {
-        setFilter(!getFilter());
-        return getFilter();
+    public void setSelected(boolean selected) {
+        this.selected = selected;
     }
 
     public boolean isHome() {
-        return getTypeId().equals("home");
+        return "home".equals(getTypeId());
+    }
+
+    public boolean isFolder() {
+        return "1".equals(getTypeFlag());
     }
 
     public void trans() {
@@ -101,18 +139,20 @@ public class Class implements Parcelable {
         this.typeName = Trans.s2t(typeName);
     }
 
-    public HashMap<String, String> getExtend() {
-        HashMap<String, String> extend = new HashMap<>();
-        for (Filter filter : getFilters()) if (filter.getInit() != null) extend.put(filter.getKey(), filter.setActivated(filter.getInit()));
-        return extend;
+    public Style getStyle() {
+        return Style.get(getLand(), getCircle(), getRatio());
     }
 
     @Override
-    public boolean equals(Object obj) {
+    public boolean equals(@Nullable Object obj) {
         if (this == obj) return true;
-        if (!(obj instanceof Class)) return false;
-        Class it = (Class) obj;
-        return getTypeId().equals(it.getTypeId());
+        if (!(obj instanceof Class it)) return false;
+        return Objects.equals(getTypeId(), it.getTypeId());
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(getTypeId());
     }
 
     @Override
@@ -125,19 +165,21 @@ public class Class implements Parcelable {
         dest.writeString(this.typeId);
         dest.writeString(this.typeName);
         dest.writeString(this.typeFlag);
-        dest.writeList(this.filters);
-        dest.writeValue(this.filter);
-        dest.writeByte(this.activated ? (byte) 1 : (byte) 0);
+        dest.writeByte(this.filter ? (byte) 1 : (byte) 0);
+        dest.writeValue(this.land);
+        dest.writeValue(this.circle);
+        dest.writeValue(this.ratio);
+        dest.writeByte(this.selected ? (byte) 1 : (byte) 0);
     }
 
-    protected Class(Parcel in) {
-        this.typeId = in.readString();
-        this.typeName = in.readString();
-        this.typeFlag = in.readString();
-        this.filters = new ArrayList<>();
-        in.readList(this.filters, Filter.class.getClassLoader());
-        this.filter = (Boolean) in.readValue(Boolean.class.getClassLoader());
-        this.activated = in.readByte() != 0;
+    @Override
+    public boolean isSameItem(Class other) {
+        return equals(other);
+    }
+
+    @Override
+    public boolean isSameContent(Class other) {
+        return getTypeName().equals(other.getTypeName()) && getTypeFlag().equals(other.getTypeFlag());
     }
 
     public static final Creator<Class> CREATOR = new Creator<>() {

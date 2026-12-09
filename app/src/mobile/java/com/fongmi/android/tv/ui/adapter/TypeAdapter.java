@@ -17,11 +17,11 @@ import java.util.List;
 
 public class TypeAdapter extends RecyclerView.Adapter<TypeAdapter.ViewHolder> {
 
-    private final OnClickListener mListener;
+    private final OnClickListener listener;
     private final List<Class> mItems;
 
     public TypeAdapter(OnClickListener listener) {
-        this.mListener = listener;
+        this.listener = listener;
         this.mItems = new ArrayList<>();
     }
 
@@ -37,26 +37,21 @@ public class TypeAdapter extends RecyclerView.Adapter<TypeAdapter.ViewHolder> {
         return type;
     }
 
-    public void clear() {
+    public void setItems(Result result) {
         mItems.clear();
-        notifyDataSetChanged();
-    }
-
-    public void addAll(Result result) {
         mItems.addAll(result.getTypes());
-        if (result.getList().size() > 0) mItems.add(0, home());
-        if (mItems.size() > 0) mItems.get(0).setActivated(true);
+        if (!result.getList().isEmpty()) mItems.add(0, home());
+        selectItem(0);
         notifyDataSetChanged();
     }
 
-    public void setActivated(int position) {
-        for (Class item : mItems) item.setActivated(false);
-        mItems.get(position).setActivated(true);
+    public void setSelected(int position) {
+        selectItem(position);
         notifyItemRangeChanged(0, mItems.size());
     }
 
-    public List<Class> getTypes() {
-        return mItems;
+    private void selectItem(int position) {
+        for (int i = 0; i < mItems.size(); i++) mItems.get(i).setSelected(i == position);
     }
 
     public Class get(int position) {
@@ -78,11 +73,11 @@ public class TypeAdapter extends RecyclerView.Adapter<TypeAdapter.ViewHolder> {
     public void onBindViewHolder(@NonNull ViewHolder holder, int position) {
         Class item = mItems.get(position);
         holder.binding.text.setText(item.getTypeName());
-        holder.binding.text.setActivated(item.isActivated());
-        holder.binding.text.setOnClickListener(v -> mListener.onItemClick(position, item));
+        holder.binding.text.setSelected(item.isSelected());
+        holder.binding.text.setOnClickListener(v -> listener.onItemClick(position, item));
     }
 
-    static class ViewHolder extends RecyclerView.ViewHolder {
+    public class ViewHolder extends RecyclerView.ViewHolder {
 
         private final AdapterTypeBinding binding;
 

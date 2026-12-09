@@ -5,23 +5,24 @@ import android.os.Parcelable;
 import android.text.TextUtils;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
-import com.fongmi.android.tv.player.extractor.Magnet;
-import com.fongmi.android.tv.utils.Sniffer;
-import com.fongmi.android.tv.utils.Utils;
+import com.fongmi.android.tv.App;
+import com.fongmi.android.tv.impl.Diffable;
+import com.fongmi.android.tv.utils.Util;
 import com.github.catvod.utils.Trans;
-import com.google.gson.Gson;
 import com.google.gson.annotations.SerializedName;
 
 import org.simpleframework.xml.Attribute;
 import org.simpleframework.xml.Text;
 
 import java.util.ArrayList;
-import java.util.Iterator;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 
-public class Flag implements Parcelable {
+public class Flag implements Parcelable, Diffable<Flag> {
 
     @Attribute(name = "flag", required = false)
     @SerializedName("flag")
@@ -34,23 +35,37 @@ public class Flag implements Parcelable {
     @SerializedName("episodes")
     private List<Episode> episodes;
 
-    private boolean activated;
+    private boolean selected;
     private int position;
 
-    public static Flag create(String flag) {
-        return new Flag(flag);
-    }
-
     public Flag() {
-        this.episodes = new ArrayList<>();
         this.position = -1;
+        this.episodes = new ArrayList<>();
     }
 
     public Flag(String flag) {
-        this.episodes = new ArrayList<>();
-        this.show = Trans.s2t(flag);
         this.flag = flag;
         this.position = -1;
+        this.episodes = new ArrayList<>();
+    }
+
+    protected Flag(Parcel in) {
+        this.flag = in.readString();
+        this.show = in.readString();
+        this.urls = in.readString();
+        this.episodes = in.createTypedArrayList(Episode.CREATOR);
+        this.selected = in.readByte() != 0;
+        this.position = in.readInt();
+    }
+
+    public static Flag create(String flag) {
+        return new Flag(flag).trans();
+    }
+
+    public static Flag create(String flag, String url) {
+        Flag item = create(flag);
+        item.setEpisodes(url);
+        return item;
     }
 
     public String getShow() {
@@ -61,21 +76,40 @@ public class Flag implements Parcelable {
         return TextUtils.isEmpty(flag) ? "" : flag;
     }
 
+    public void setFlag(String flag) {
+        this.flag = flag;
+    }
+
     public String getUrls() {
-        return urls;
+        return TextUtils.isEmpty(urls) ? "" : urls;
     }
 
     public List<Episode> getEpisodes() {
         return episodes;
     }
 
-    public boolean isActivated() {
-        return activated;
+    public void setEpisodes(String url) {
+        String[] urls = url.contains("#") ? url.split("#") : new String[]{url};
+        for (int i = 0; i < urls.length; i++) {
+            String[] split = urls[i].split("\\$", 2);
+            String number = String.format(Locale.getDefault(), "%02d", i + 1);
+            Episode episode = split.length > 1 ? Episode.create(split[0].isEmpty() ? number : split[0].trim(), split[1]) : Episode.create(number, urls[i]);
+            if (!getEpisodes().contains(episode)) getEpisodes().add(episode);
+        }
     }
 
-    public void setActivated(Flag item) {
-        this.activated = item.equals(this);
-        if (activated) item.episodes = episodes;
+    public boolean isSelected() {
+        return selected;
+    }
+
+    public void setSelected(Flag item) {
+        this.selected = item.equals(this);
+        if (selected) item.episodes = episodes;
+    }
+
+    private void setSelected(Episode episode) {
+        setPosition(getEpisodes().indexOf(episode));
+        for (int i = 0; i < getEpisodes().size(); i++) getEpisodes().get(i).setSelected(i == getPosition());
     }
 
     public int getPosition() {
@@ -86,68 +120,63 @@ public class Flag implements Parcelable {
         this.position = position;
     }
 
-    public void createEpisode(String data) {
-        String[] urls = data.contains("#") ? data.split("#") : new String[]{data};
-        for (int i = 0; i < urls.length; i++) {
-            String[] split = urls[i].split("\\$");
-            String number = String.format(Locale.getDefault(), "%02d", i + 1);
-            Episode episode = split.length > 1 ? Episode.create(split[0].isEmpty() ? number : split[0].trim(), split[1]) : Episode.create(number, urls[i]);
-            if (!getEpisodes().contains(episode)) getEpisodes().add(episode);
-        }
-    }
-
-    public void toggle(boolean activated, Episode episode) {
-        if (activated) setActivated(episode);
-        else for (Episode item : getEpisodes()) item.deactivated();
-    }
-
-    private void setActivated(Episode episode) {
-        setPosition(getEpisodes().indexOf(episode));
-        for (int i = 0; i < getEpisodes().size(); i++) getEpisodes().get(i).setActivated(i == getPosition());
+    public void toggle(boolean selected, Episode episode) {
+        if (selected) setSelected(episode);
+        else getEpisodes().forEach(Episode::deselect);
     }
 
     public Episode find(String remarks, boolean strict) {
-        int number = Utils.getDigit(remarks);
-        if (getEpisodes().size() == 0) return null;
+        if (getEpisodes().isEmpty()) return null;
         if (getEpisodes().size() == 1) return getEpisodes().get(0);
-        for (Episode item : getEpisodes()) if (item.rule1(remarks)) return item;
-        for (Episode item : getEpisodes()) if (item.rule2(number)) return item;
-        for (Episode item : getEpisodes()) if (item.rule3(remarks)) return item;
-        for (Episode item : getEpisodes()) if (item.rule4(remarks)) return item;
-        if (getPosition() != -1) return getEpisodes().get(getPosition());
-        return strict ? null : getEpisodes().get(0);
+        Episode episode = findByName(remarks);
+        if (episode != null) return episode;
+        return isPositionValid() ? getEpisodes().get(getPosition()) : strict ? null : getEpisodes().get(0);
     }
 
-    public List<Magnet> getMagnet() {
-        Iterator<Episode> iterator = getEpisodes().iterator();
-        List<Magnet> items = new ArrayList<>();
-        while (iterator.hasNext()) {
-            String url = iterator.next().getUrl();
-            if (!Sniffer.isThunder(url)) continue;
-            items.add(Magnet.get(url));
-            iterator.remove();
+    public Episode findByName(String name) {
+        int number = Util.getNumber(name);
+        return getEpisodes().stream()
+                .map(episode -> new Episode.Rule(episode, episode.getScore(name, number)))
+                .filter(Episode.Rule::find).max(Comparator.comparingInt(Episode.Rule::score)).map(Episode.Rule::episode)
+                .orElse(null);
+    }
+
+    private boolean isPositionValid() {
+        return getPosition() >= 0 && getPosition() < getEpisodes().size();
+    }
+
+    public void mergeEpisodes(List<Episode> items, boolean rev) {
+        Episode current = isPositionValid() ? getEpisodes().get(getPosition()) : null;
+        for (Episode item : items) {
+            if (getEpisodes().contains(item)) continue;
+            if (rev) getEpisodes().add(0, item);
+            else getEpisodes().add(item);
         }
-        return items;
+        if (rev && current != null) setPosition(getEpisodes().indexOf(current));
     }
 
-    public static List<Flag> create(String flag, String name, String url) {
-        Flag item = Flag.create(flag);
-        item.getEpisodes().add(Episode.create(name, url));
-        return List.of(item);
+    public Flag trans() {
+        if (Trans.pass()) return this;
+        this.show = Trans.s2t(flag);
+        return this;
     }
 
     @Override
-    public boolean equals(Object obj) {
+    public boolean equals(@Nullable Object obj) {
         if (this == obj) return true;
-        if (!(obj instanceof Flag)) return false;
-        Flag it = (Flag) obj;
-        return getFlag().equals(it.getFlag());
+        if (!(obj instanceof Flag it)) return false;
+        return Objects.equals(getFlag(), it.getFlag());
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(getFlag());
     }
 
     @NonNull
     @Override
     public String toString() {
-        return new Gson().toJson(this);
+        return App.gson().toJson(this);
     }
 
     @Override
@@ -161,17 +190,18 @@ public class Flag implements Parcelable {
         dest.writeString(this.show);
         dest.writeString(this.urls);
         dest.writeTypedList(this.episodes);
-        dest.writeByte(this.activated ? (byte) 1 : (byte) 0);
+        dest.writeByte(this.selected ? (byte) 1 : (byte) 0);
         dest.writeInt(this.position);
     }
 
-    protected Flag(Parcel in) {
-        this.flag = in.readString();
-        this.show = in.readString();
-        this.urls = in.readString();
-        this.episodes = in.createTypedArrayList(Episode.CREATOR);
-        this.activated = in.readByte() != 0;
-        this.position = in.readInt();
+    @Override
+    public boolean isSameItem(Flag other) {
+        return equals(other);
+    }
+
+    @Override
+    public boolean isSameContent(Flag other) {
+        return equals(other);
     }
 
     public static final Creator<Flag> CREATOR = new Creator<>() {

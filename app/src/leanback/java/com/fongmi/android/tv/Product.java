@@ -1,6 +1,7 @@
 package com.fongmi.android.tv;
 
 import com.fongmi.android.tv.bean.Style;
+import com.fongmi.android.tv.setting.PlayerSetting;
 import com.fongmi.android.tv.utils.ResUtil;
 
 public class Product {
@@ -10,7 +11,7 @@ public class Product {
     }
 
     public static int getColumn() {
-        return Math.abs(Setting.getSize() - 7);
+        return Math.abs(PlayerSetting.getSize() - 7);
     }
 
     public static int getColumn(Style style) {
@@ -24,14 +25,10 @@ public class Product {
         return getSpec(space, column, style);
     }
 
-    private static int[] getSpec(int space, int column, Style style) {
+    public static int[] getSpec(int space, int column, Style style) {
         int base = ResUtil.getScreenWidth() - space;
         int width = base / column;
         int height = (int) (width / style.getRatio());
         return new int[]{width, height};
-    }
-
-    public static int getEms() {
-        return Math.min(ResUtil.getScreenWidth() / ResUtil.sp2px(24), 35);
     }
 }

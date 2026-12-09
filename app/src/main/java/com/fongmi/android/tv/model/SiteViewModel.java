@@ -1,295 +1,135 @@
 package com.fongmi.android.tv.model;
 
-import android.net.Uri;
-import android.text.TextUtils;
-
-import androidx.collection.ArrayMap;
+import androidx.lifecycle.LiveData;
 import androidx.lifecycle.MutableLiveData;
 import androidx.lifecycle.ViewModel;
 
 import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.Constant;
-import com.fongmi.android.tv.R;
-import com.fongmi.android.tv.api.ApiConfig;
-import com.fongmi.android.tv.bean.Episode;
-import com.fongmi.android.tv.bean.Flag;
+import com.fongmi.android.tv.api.SiteApi;
+import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.bean.Result;
 import com.fongmi.android.tv.bean.Site;
-import com.fongmi.android.tv.bean.Url;
-import com.fongmi.android.tv.bean.Vod;
-import com.fongmi.android.tv.exception.ExtractException;
-import com.fongmi.android.tv.player.Source;
-import com.fongmi.android.tv.utils.ResUtil;
-import com.fongmi.android.tv.utils.Sniffer;
-import com.github.catvod.crawler.Spider;
-import com.github.catvod.crawler.SpiderDebug;
-import com.github.catvod.net.OkHttp;
-import com.github.catvod.utils.Trans;
-import com.github.catvod.utils.Util;
+import com.fongmi.android.tv.event.RefreshEvent;
+import com.fongmi.android.tv.utils.Notify;
 
-import java.io.IOException;
-import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.concurrent.Callable;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
-
-import okhttp3.Call;
-import okhttp3.Response;
 
 public class SiteViewModel extends ViewModel {
 
-    public MutableLiveData<Episode> episode;
-    public MutableLiveData<Result> result;
-    public MutableLiveData<Result> player;
-    public MutableLiveData<Result> search;
-    public ExecutorService executor;
+    private final MutableLiveData<Result> result;
+    private final MutableLiveData<Result> search;
+    private final MutableLiveData<Result> action;
+
+    private final ViewModelTaskRunner<TaskType> tasks;
+    private final ViewModelSearchRunner searches;
+    private boolean loadingHome;
 
     public SiteViewModel() {
-        this.episode = new MutableLiveData<>();
-        this.result = new MutableLiveData<>();
-        this.player = new MutableLiveData<>();
-        this.search = new MutableLiveData<>();
+        result = new MutableLiveData<>();
+        search = new MutableLiveData<>();
+        action = new MutableLiveData<>();
+        tasks = new ViewModelTaskRunner<>(TaskType.class, App::post);
+        searches = new ViewModelSearchRunner();
     }
 
-    public void setEpisode(Episode value) {
-        episode.setValue(value);
-    }
-
-    public void homeContent() {
-        execute(result, () -> {
-            Site site = ApiConfig.get().getHome();
-            if (site.getType() == 3) {
-                Spider spider = ApiConfig.get().getCSP(site);
-                String homeContent = spider.homeContent(true);
-                SpiderDebug.log(homeContent);
-                ApiConfig.get().setRecent(site);
-                Result result = Result.fromJson(homeContent);
-                if (result.getList().size() > 0) return result;
-                String homeVideoContent = spider.homeVideoContent();
-                SpiderDebug.log(homeVideoContent);
-                result.setList(Result.fromJson(homeVideoContent).getList());
-                return result;
-            } else if (site.getType() == 4) {
-                ArrayMap<String, String> params = new ArrayMap<>();
-                params.put("filter", "true");
-                String homeContent = call(site, params, false);
-                SpiderDebug.log(homeContent);
-                return Result.fromJson(homeContent);
-            } else {
-                String homeContent = OkHttp.newCall(site.getApi(), site.getHeaders()).execute().body().string();
-                SpiderDebug.log(homeContent);
-                return fetchPic(site, Result.fromType(site.getType(), homeContent));
-            }
-        });
-    }
-
-    public void categoryContent(String key, String tid, String page, boolean filter, HashMap<String, String> extend) {
-        execute(result, () -> {
-            Site site = ApiConfig.get().getSite(key);
-            if (site.getType() == 3) {
-                Spider spider = ApiConfig.get().getCSP(site);
-                String categoryContent = spider.categoryContent(tid, page, filter, extend);
-                SpiderDebug.log(categoryContent);
-                ApiConfig.get().setRecent(site);
-                return Result.fromJson(categoryContent);
-            } else {
-                ArrayMap<String, String> params = new ArrayMap<>();
-                if (site.getType() == 1 && !extend.isEmpty()) params.put("f", App.gson().toJson(extend));
-                else if (site.getType() == 4) params.put("ext", Util.base64(App.gson().toJson(extend)));
-                params.put("ac", site.getType() == 0 ? "videolist" : "detail");
-                params.put("t", tid);
-                params.put("pg", page);
-                String categoryContent = call(site, params, true);
-                SpiderDebug.log(categoryContent);
-                return Result.fromType(site.getType(), categoryContent);
-            }
-        });
-    }
-
-    public void detailContent(String key, String id) {
-        execute(result, () -> {
-            Site site = ApiConfig.get().getSite(key);
-            if (site.getType() == 3) {
-                Spider spider = ApiConfig.get().getCSP(site);
-                String detailContent = spider.detailContent(Arrays.asList(id));
-                SpiderDebug.log(detailContent);
-                ApiConfig.get().setRecent(site);
-                Result result = Result.fromJson(detailContent);
-                if (!result.getList().isEmpty()) result.getList().get(0).setVodFlags();
-                if (!result.getList().isEmpty()) checkThunder(result.getList().get(0).getVodFlags());
-                return result;
-            } else if (site.isEmpty() && key.equals("push_agent")) {
-                Vod vod = new Vod();
-                vod.setVodId(id);
-                vod.setVodName(id);
-                vod.setVodPic("https://pic.rmb.bdstatic.com/bjh/1d0b02d0f57f0a42201f92caba5107ed.jpeg");
-                vod.setVodFlags(Flag.create(ResUtil.getString(R.string.push), ResUtil.getString(R.string.play), id));
-                checkThunder(vod.getVodFlags());
-                return Result.vod(vod);
-            } else {
-                ArrayMap<String, String> params = new ArrayMap<>();
-                params.put("ac", site.getType() == 0 ? "videolist" : "detail");
-                params.put("ids", id);
-                String detailContent = call(site, params, true);
-                SpiderDebug.log(detailContent);
-                Result result = Result.fromType(site.getType(), detailContent);
-                if (!result.getList().isEmpty()) result.getList().get(0).setVodFlags();
-                if (!result.getList().isEmpty()) checkThunder(result.getList().get(0).getVodFlags());
-                return result;
-            }
-        });
-    }
-
-    public void playerContent(String key, String flag, String id) {
-        execute(player, () -> {
-            Source.get().stop();
-            Site site = ApiConfig.get().getSite(key);
-            if (site.getType() == 3) {
-                Spider spider = ApiConfig.get().getCSP(site);
-                String playerContent = spider.playerContent(flag, id, ApiConfig.get().getFlags());
-                SpiderDebug.log(playerContent);
-                ApiConfig.get().setRecent(site);
-                Result result = Result.fromJson(playerContent);
-                if (result.getFlag().isEmpty()) result.setFlag(flag);
-                result.setUrl(Source.get().fetch(result.getUrl().v()));
-                result.setKey(key);
-                return result;
-            } else if (site.getType() == 4) {
-                ArrayMap<String, String> params = new ArrayMap<>();
-                params.put("play", id);
-                params.put("flag", flag);
-                String playerContent = call(site, params, true);
-                SpiderDebug.log(playerContent);
-                Result result = Result.fromJson(playerContent);
-                if (result.getFlag().isEmpty()) result.setFlag(flag);
-                result.setUrl(Source.get().fetch(result.getUrl().v()));
-                return result;
-            } else if (site.isEmpty() && key.equals("push_agent")) {
-                Result result = new Result();
-                result.setParse(0);
-                result.setFlag(flag);
-                result.setUrl(Source.get().fetch(result.getUrl().v()));
-                return result;
-            } else {
-                Url url = Url.create().add(id);
-                String type = Uri.parse(id).getQueryParameter("type");
-                if (type != null && type.equals("json")) url = Result.fromJson(OkHttp.newCall(id, site.getHeaders()).execute().body().string()).getUrl();
-                Result result = new Result();
-                result.setUrl(url);
-                result.setFlag(flag);
-                result.setPlayUrl(site.getPlayUrl());
-                result.setParse(Sniffer.isVideoFormat(url.v()) && result.getPlayUrl().isEmpty() ? 0 : 1);
-                return result;
-            }
-        });
-    }
-
-    public void searchContent(Site site, String keyword, boolean quick) throws Throwable {
-        if (site.getType() == 3) {
-            Spider spider = ApiConfig.get().getCSP(site);
-            String searchContent = spider.searchContent(Trans.t2s(keyword), quick);
-            SpiderDebug.log(site.getName() + "," + searchContent);
-            post(site, Result.fromJson(searchContent));
-        } else {
-            ArrayMap<String, String> params = new ArrayMap<>();
-            params.put("wd", Trans.t2s(keyword));
-            String searchContent = call(site, params, true);
-            SpiderDebug.log(site.getName() + "," + searchContent);
-            post(site, fetchPic(site, Result.fromType(site.getType(), searchContent)));
-        }
-    }
-
-    public void searchContent(Site site, String keyword, String page) {
-        execute(result, () -> {
-            if (site.getType() == 3) {
-                Spider spider = ApiConfig.get().getCSP(site);
-                String searchContent = spider.searchContent(Trans.t2s(keyword), false, page);
-                SpiderDebug.log(site.getName() + "," + searchContent);
-                Result result = Result.fromJson(searchContent);
-                for (Vod vod : result.getList()) vod.setSite(site);
-                return result;
-            } else {
-                ArrayMap<String, String> params = new ArrayMap<>();
-                params.put("wd", Trans.t2s(keyword));
-                params.put("pg", page);
-                String searchContent = call(site, params, true);
-                SpiderDebug.log(site.getName() + "," + searchContent);
-                Result result = fetchPic(site, Result.fromType(site.getType(), searchContent));
-                for (Vod vod : result.getList()) vod.setSite(site);
-                return result;
-            }
-        });
-    }
-
-    private String call(Site site, ArrayMap<String, String> params, boolean limit) throws IOException {
-        Call call = fetchExt(site, params, limit).length() <= 1000 ? OkHttp.newCall(site.getApi(), params, site.getHeaders()) : OkHttp.newCall(site.getApi(), OkHttp.toBody(params), site.getHeaders());
-        return call.execute().body().string();
-    }
-
-    private String fetchExt(Site site, ArrayMap<String, String> params, boolean limit) throws IOException {
-        String extend = site.getExt();
-        if (extend.startsWith("http")) extend = fetchExt(site);
-        if (limit && extend.length() > 1000) extend = extend.substring(0, 1000);
-        if (!extend.isEmpty()) params.put("extend", extend);
-        return extend;
-    }
-
-    private String fetchExt(Site site) throws IOException {
-        Response res = OkHttp.newCall(site.getExt(), site.getHeaders()).execute();
-        if (res.code() != 200) return "";
-        site.setExt(res.body().string());
-        return site.getExt();
-    }
-
-    private Result fetchPic(Site site, Result result) throws Exception {
-        if (result.getList().isEmpty() || result.getList().get(0).getVodPic().length() > 0) return result;
-        ArrayList<String> ids = new ArrayList<>();
-        for (Vod item : result.getList()) ids.add(item.getVodId());
-        ArrayMap<String, String> params = new ArrayMap<>();
-        params.put("ac", site.getType() == 0 ? "videolist" : "detail");
-        params.put("ids", TextUtils.join(",", ids));
-        String response = OkHttp.newCall(site.getApi(), params, site.getHeaders()).execute().body().string();
-        result.setList(Result.fromType(site.getType(), response).getList());
+    public LiveData<Result> getResult() {
         return result;
     }
 
-    private void checkThunder(List<Flag> flags) throws Exception {
-        for (Flag flag : flags) {
-            ExecutorService executor = Executors.newFixedThreadPool(Constant.THREAD_POOL * 2);
-            for (Future<List<Episode>> future : executor.invokeAll(flag.getMagnet(), 30, TimeUnit.SECONDS)) flag.getEpisodes().addAll(future.get());
-            executor.shutdownNow();
-        }
+    public LiveData<Result> getSearch() {
+        return search;
     }
 
-    private void post(Site site, Result result) {
-        if (result.getList().isEmpty()) return;
-        for (Vod vod : result.getList()) vod.setSite(site);
-        this.search.postValue(result);
+    public LiveData<Result> getAction() {
+        return action;
     }
 
-    private void execute(MutableLiveData<Result> result, Callable<Result> callable) {
-        if (executor != null) executor.shutdownNow();
-        executor = Executors.newFixedThreadPool(2);
-        executor.execute(() -> {
-            try {
-                if (Thread.interrupted()) return;
-                result.postValue(executor.submit(callable).get(Constant.TIMEOUT_VOD, TimeUnit.MILLISECONDS));
-            } catch (Throwable e) {
-                if (e instanceof InterruptedException || Thread.interrupted()) return;
-                if (e.getCause() instanceof ExtractException) result.postValue(Result.error(e.getCause().getMessage()));
-                else result.postValue(Result.empty());
-                e.printStackTrace();
-            }
-        });
+    public SiteViewModel init() {
+        search.setValue(null);
+        result.setValue(null);
+        action.setValue(null);
+        return this;
+    }
+
+    public void homeContent() {
+        loadingHome = true;
+        loadHomeContent(VodConfig.get().getHome(), false);
+    }
+
+    public void refreshHomeContent(Site site) {
+        if (!site.isEmpty()) loadHomeContent(site, true);
+    }
+
+    private void loadHomeContent(Site site, boolean notifyCategories) {
+        tasks.execute(TaskType.RESULT, Constant.TIMEOUT_VOD, () -> SiteApi.homeContent(site), value -> onHomeContent(site.getKey(), value, notifyCategories), this::handleHomeError);
+    }
+
+    private void onHomeContent(String siteKey, Result value, boolean notifyCategories) {
+        boolean success = value.getCode() == 0;
+        if (!loadingHome && !success) return;
+        loadingHome = false;
+        result.setValue(value);
+        if (notifyCategories && success) RefreshEvent.homeContentLoaded(siteKey, value);
+    }
+
+    private void handleHomeError(Throwable error) {
+        MutableLiveData<Result> output = loadingHome ? result : null;
+        loadingHome = false;
+        handleError(TaskType.RESULT, output, error);
+    }
+
+    public void categoryContent(String key, String tid, String page, boolean filter, HashMap<String, String> extend) {
+        execute(TaskType.RESULT, result, () -> SiteApi.categoryContent(key, tid, page, filter, extend));
+    }
+
+    public void action(String key, String act) {
+        execute(TaskType.ACTION, action, () -> SiteApi.action(key, act));
+    }
+
+    public void detailContent(String key, String id) {
+        execute(TaskType.RESULT, result, () -> SiteApi.detailContent(key, id));
+    }
+
+    public void searchContent(Site site, String keyword, boolean quick, String page) {
+        execute(TaskType.RESULT, result, new SearchTask(site, keyword, quick, page));
+    }
+
+    public void searchContent(List<Site> sites, String keyword, boolean quick) {
+        searches.start(sites, site -> new SearchTask(site, keyword, quick, "1"), search::postValue);
+    }
+
+    private void execute(TaskType type, MutableLiveData<Result> liveData, Callable<Result> callable) {
+        tasks.execute(type, Constant.TIMEOUT_VOD, callable, liveData::setValue, error -> handleError(type, liveData, error));
+    }
+
+    private void handleError(TaskType type, MutableLiveData<Result> liveData, Throwable error) {
+        String message = Notify.getError(error);
+        if (liveData != null) liveData.setValue(message == null ? Result.empty() : Result.error(message));
+        if (type == TaskType.RESULT && message != null) Notify.show(message);
+        error.printStackTrace();
+    }
+
+    public void stopSearch() {
+        searches.stop();
     }
 
     @Override
     protected void onCleared() {
-        if (executor != null) executor.shutdownNow();
+        stopSearch();
+        tasks.cancelAll();
     }
+
+    private record SearchTask(Site site, String keyword, boolean quick, String page) implements Callable<Result> {
+
+        @Override
+        public Result call() throws Exception {
+            if (quick && !site.isQuickSearch()) return Result.empty();
+            return SiteApi.searchContent(site, keyword, quick, page);
+        }
+    }
+
+    private enum TaskType {RESULT, ACTION}
 }

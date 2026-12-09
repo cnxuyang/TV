@@ -14,7 +14,21 @@ public class Style implements Parcelable {
     @SerializedName("type")
     private String type;
     @SerializedName("ratio")
-    private Float ratio;
+    private float ratio;
+
+    public Style(String type) {
+        this.type = type;
+    }
+
+    public Style(String type, float ratio) {
+        this.type = type;
+        this.ratio = ratio;
+    }
+
+    protected Style(Parcel in) {
+        this.type = in.readString();
+        this.ratio = in.readFloat();
+    }
 
     public static Style rect() {
         return new Style("rect", 0.75f);
@@ -24,36 +38,30 @@ public class Style implements Parcelable {
         return new Style("list");
     }
 
-    public Style() {
-    }
-
-    public Style(String type) {
-        this.type = type;
-    }
-
-    public Style(String type, Float ratio) {
-        this.type = type;
-        this.ratio = ratio;
+    public static Style get(int land, int circle, float ratio) {
+        if (land == 1) return new Style("rect", ratio == 0 ? 1.33f : ratio);
+        if (circle == 1) return new Style("oval", ratio == 0 ? 1.0f : ratio);
+        return null;
     }
 
     public String getType() {
         return TextUtils.isEmpty(type) ? "rect" : type;
     }
 
-    public Float getRatio() {
-        return ratio == null || ratio <= 0 ? (isOval() ? 1.0f : 0.75f) : Math.min(4, ratio);
+    public float getRatio() {
+        return ratio <= 0 ? (isOval() ? 1.0f : 0.75f) : Math.min(4, ratio);
     }
 
     public boolean isRect() {
-        return getType().equals("rect");
+        return "rect".equals(getType());
     }
 
     public boolean isOval() {
-        return getType().equals("oval");
+        return "oval".equals(getType());
     }
 
     public boolean isList() {
-        return getType().equals("list");
+        return "list".equals(getType());
     }
 
     public boolean isLand() {
@@ -61,22 +69,18 @@ public class Style implements Parcelable {
     }
 
     public int getViewType() {
-        switch (getType()) {
-            case "oval":
-                return ViewType.OVAL;
-            case "list":
-                return ViewType.LIST;
-            default:
-                return ViewType.RECT;
-        }
+        return switch (getType()) {
+            case "oval" -> ViewType.OVAL;
+            case "list" -> ViewType.LIST;
+            default -> ViewType.RECT;
+        };
     }
 
     @Override
     public boolean equals(@Nullable Object obj) {
         if (this == obj) return true;
-        if (!(obj instanceof Style)) return false;
-        Style it = (Style) obj;
-        return getType().equals(it.getType()) && getRatio().equals(it.getRatio());
+        if (!(obj instanceof Style it)) return false;
+        return getType().equals(it.getType()) && getRatio() == it.getRatio();
     }
 
     @Override
@@ -87,12 +91,7 @@ public class Style implements Parcelable {
     @Override
     public void writeToParcel(Parcel dest, int flags) {
         dest.writeString(this.type);
-        dest.writeValue(this.ratio);
-    }
-
-    protected Style(Parcel in) {
-        this.type = in.readString();
-        this.ratio = (Float) in.readValue(Float.class.getClassLoader());
+        dest.writeFloat(this.ratio);
     }
 
     public static final Creator<Style> CREATOR = new Creator<>() {

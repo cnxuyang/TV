@@ -2,9 +2,7 @@ package com.fongmi.android.tv.impl;
 
 import androidx.annotation.NonNull;
 
-import com.fongmi.android.tv.utils.Sniffer;
 import com.github.catvod.net.OkHttp;
-import com.google.common.net.HttpHeaders;
 
 import org.schabi.newpipe.extractor.downloader.Downloader;
 import org.schabi.newpipe.extractor.downloader.Request;
@@ -15,38 +13,36 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 
-
 import okhttp3.RequestBody;
 import okhttp3.ResponseBody;
 
-public class NewPipeImpl extends Downloader {
+public final class NewPipeImpl extends Downloader {
+
+    public static final String USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0";
+
+    private static class Loader {
+        static volatile NewPipeImpl INSTANCE = new NewPipeImpl();
+    }
+
+    public static NewPipeImpl get() {
+        return Loader.INSTANCE;
+    }
 
     @Override
     public Response execute(@NonNull Request request) throws IOException, ReCaptchaException {
-        String url = request.url();
-        RequestBody reqBody = null;
-        byte[] dataToSend = request.dataToSend();
-        if (dataToSend != null) reqBody = RequestBody.create(dataToSend, null);
-        okhttp3.Request.Builder builder = new okhttp3.Request.Builder().method(request.httpMethod(), reqBody).url(url).addHeader(HttpHeaders.USER_AGENT, Sniffer.CHROME);
-        for (Map.Entry<String, List<String>> pair : request.headers().entrySet()) {
-            String headerName = pair.getKey();
-            List<String> headerValueList = pair.getValue();
-            if (headerValueList.size() > 1) {
-                builder.removeHeader(headerName);
-                for (String headerValue : headerValueList) builder.addHeader(headerName, headerValue);
-            } else if (headerValueList.size() == 1) {
-                builder.header(headerName, headerValueList.get(0));
-            }
+        okhttp3.Request.Builder builder = new okhttp3.Request.Builder().url(request.url()).method(request.httpMethod(), body(request)).header("User-Agent", USER_AGENT);
+        for (Map.Entry<String, List<String>> entry : request.headers().entrySet()) {
+            builder.removeHeader(entry.getKey());
+            for (String value : entry.getValue()) builder.addHeader(entry.getKey(), value);
         }
-        okhttp3.Response response = OkHttp.client().newCall(builder.build()).execute();
-        if (response.code() == 429) {
-            response.close();
-            throw new ReCaptchaException("reCaptcha Challenge requested", url);
+        try (okhttp3.Response response = OkHttp.client().newCall(builder.build()).execute(); ResponseBody body = response.body()) {
+            if (response.code() == 429) throw new ReCaptchaException("reCaptcha Challenge requested", request.url());
+            return new Response(response.code(), response.message(), response.headers().toMultimap(), body.string(), response.request().url().toString());
         }
-        String responseBodyToReturn = null;
-        ResponseBody resBody = response.body();
-        if (resBody != null) responseBodyToReturn = resBody.string();
-        String latestUrl = response.request().url().toString();
-        return new Response(response.code(), response.message(), response.headers().toMultimap(), responseBodyToReturn, latestUrl);
+    }
+
+    private static RequestBody body(Request request) {
+        byte[] data = request.dataToSend();
+        return data == null ? null : RequestBody.create(data);
     }
 }

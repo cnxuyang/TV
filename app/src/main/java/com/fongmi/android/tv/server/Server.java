@@ -1,22 +1,14 @@
 package com.fongmi.android.tv.server;
 
-import android.content.Context;
-import android.net.wifi.WifiManager;
-import android.text.format.Formatter;
-
-import com.fongmi.android.tv.App;
-import com.fongmi.quickjs.utils.Proxy;
-
-import java.net.Inet4Address;
-import java.net.InetAddress;
-import java.net.NetworkInterface;
-import java.net.SocketException;
-import java.util.Enumeration;
+import com.fongmi.android.tv.service.PlaybackService;
+import com.github.catvod.Proxy;
+import com.github.catvod.utils.Task;
+import com.github.catvod.utils.Util;
 
 public class Server {
 
-    private Nano nano;
-    private int port;
+    private volatile PlaybackService service;
+    private volatile Nano nano;
 
     private static class Loader {
         static volatile Server INSTANCE = new Server();
@@ -26,66 +18,58 @@ public class Server {
         return Loader.INSTANCE;
     }
 
-    public Server() {
-        this.port = 9978;
+    public PlaybackService getService() {
+        return service;
+    }
+
+    public void setService(PlaybackService service) {
+        this.service = service;
     }
 
     public String getAddress() {
         return getAddress(false);
     }
 
+    public String getPageAddress(String tab) {
+        return getAddress(false) + "/?tab=" + tab;
+    }
+
     public String getAddress(String path) {
-        return getAddress(true) + "/" + path;
+        return getAddress(true) + path;
     }
 
     public String getAddress(boolean local) {
-        return "http://" + (local ? "127.0.0.1" : getIP()) + ":" + port;
+        return "http://" + (local ? "127.0.0.1" : Util.getIp()) + ":" + Proxy.getPort();
     }
 
-    public void start() {
-        if (nano != null) return;
-        do {
-            try {
-                nano = new Nano(port);
-                Proxy.set(port);
-                nano.start();
-                break;
-            } catch (Exception e) {
-                ++port;
-                nano.stop();
-                nano = null;
-            }
-        } while (port < 9999);
+    public synchronized boolean start() {
+        if (nano != null) return true;
+        for (int i = 9978; i < 9999; i++) if (start(i)) return true;
+        return false;
     }
 
-    public void stop() {
-        if (nano != null) {
-            nano.stop();
-            nano = null;
-        }
-    }
-
-    public String getIP() {
+    private boolean start(int port) {
         try {
-            WifiManager manager = (WifiManager) App.get().getApplicationContext().getSystemService(Context.WIFI_SERVICE);
-            int address = manager.getConnectionInfo().getIpAddress();
-            if (address != 0) return Formatter.formatIpAddress(address);
-            return getHostAddress();
-        } catch (Exception e) {
-            return "";
+            nano = new Nano(port, this);
+            nano.start(500);
+            Proxy.set(port);
+            return true;
+        } catch (Throwable e) {
+            if (nano != null) nano.stop();
+            nano = null;
+            return false;
         }
     }
 
-    private String getHostAddress() throws SocketException {
-        for (Enumeration<NetworkInterface> en = NetworkInterface.getNetworkInterfaces(); en.hasMoreElements(); ) {
-            NetworkInterface interfaces = en.nextElement();
-            for (Enumeration<InetAddress> addresses = interfaces.getInetAddresses(); addresses.hasMoreElements(); ) {
-                InetAddress inetAddress = addresses.nextElement();
-                if (!inetAddress.isLoopbackAddress() && inetAddress instanceof Inet4Address) {
-                    return inetAddress.getHostAddress();
-                }
-            }
-        }
-        return "";
+    boolean isCurrent(Nano current) {
+        return nano == current;
+    }
+
+    public synchronized void stop() {
+        LogSession.get().stop();
+        Nano current = nano;
+        service = null;
+        nano = null;
+        if (current != null) Task.execute(current::stop);
     }
 }

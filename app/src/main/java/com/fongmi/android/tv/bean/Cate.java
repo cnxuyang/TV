@@ -8,17 +8,32 @@ import com.google.gson.annotations.SerializedName;
 public class Cate implements Parcelable {
 
     @SerializedName("land")
-    private int land;
+    private Integer land;
+    @SerializedName("circle")
+    private Integer circle;
+    @SerializedName("ratio")
+    private Float ratio;
 
-    public Cate() {
+    protected Cate(Parcel in) {
+        this.land = (Integer) in.readValue(Integer.class.getClassLoader());
+        this.circle = (Integer) in.readValue(Integer.class.getClassLoader());
+        this.ratio = (Float) in.readValue(Float.class.getClassLoader());
     }
 
     public int getLand() {
-        return land;
+        return land == null ? 0 : land;
     }
 
-    public void setLand(int land) {
-        this.land = land;
+    public int getCircle() {
+        return circle == null ? 0 : circle;
+    }
+
+    public float getRatio() {
+        return ratio == null ? 0 : ratio;
+    }
+
+    public Style getStyle() {
+        return Style.get(getLand(), getCircle(), getRatio());
     }
 
     @Override
@@ -28,11 +43,9 @@ public class Cate implements Parcelable {
 
     @Override
     public void writeToParcel(Parcel dest, int flags) {
-        dest.writeInt(this.land);
-    }
-
-    protected Cate(Parcel in) {
-        this.land = in.readInt();
+        dest.writeValue(this.land);
+        dest.writeValue(this.circle);
+        dest.writeValue(this.ratio);
     }
 
     public static final Creator<Cate> CREATOR = new Creator<>() {

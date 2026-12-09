@@ -1,13 +1,19 @@
 package com.fongmi.android.tv.ui.activity;
 
+import android.annotation.SuppressLint;
+import android.app.SearchManager;
 import android.content.Intent;
-import android.net.Uri;
+import android.os.Bundle;
+import android.text.TextUtils;
 import android.view.KeyEvent;
 import android.view.View;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.splashscreen.SplashScreen;
 import androidx.leanback.widget.ArrayObjectAdapter;
+import androidx.leanback.widget.FocusHighlight;
+import androidx.leanback.widget.HorizontalGridView;
 import androidx.leanback.widget.ItemBridgeAdapter;
 import androidx.leanback.widget.ListRow;
 import androidx.leanback.widget.OnChildViewHolderSelectedListener;
@@ -19,56 +25,89 @@ import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.Product;
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.Updater;
-import com.fongmi.android.tv.api.ApiConfig;
-import com.fongmi.android.tv.api.LiveConfig;
-import com.fongmi.android.tv.api.WallConfig;
+import com.fongmi.android.tv.api.config.LiveConfig;
+import com.fongmi.android.tv.api.config.VodConfig;
+import com.fongmi.android.tv.api.config.WallConfig;
+import com.fongmi.android.tv.api.node.NodeRuntime;
+import com.fongmi.android.tv.bean.Cache;
 import com.fongmi.android.tv.bean.Config;
 import com.fongmi.android.tv.bean.Func;
 import com.fongmi.android.tv.bean.History;
 import com.fongmi.android.tv.bean.Result;
 import com.fongmi.android.tv.bean.Site;
+import com.fongmi.android.tv.bean.Style;
 import com.fongmi.android.tv.bean.Vod;
 import com.fongmi.android.tv.databinding.ActivityHomeBinding;
+import com.fongmi.android.tv.db.BackupManager;
 import com.fongmi.android.tv.event.CastEvent;
+import com.fongmi.android.tv.event.ConfigEvent;
 import com.fongmi.android.tv.event.RefreshEvent;
 import com.fongmi.android.tv.event.ServerEvent;
 import com.fongmi.android.tv.impl.Callback;
 import com.fongmi.android.tv.model.SiteViewModel;
-import com.fongmi.android.tv.player.Source;
+import com.fongmi.android.tv.player.extractor.Source;
+import com.fongmi.android.tv.playback.ExternalPlayback;
 import com.fongmi.android.tv.server.Server;
+import com.fongmi.android.tv.service.DLNARendererService;
+import com.fongmi.android.tv.service.PlaybackService;
+import com.fongmi.android.tv.ui.adapter.BaseDiffCallback;
 import com.fongmi.android.tv.ui.base.BaseActivity;
 import com.fongmi.android.tv.ui.custom.CustomRowPresenter;
 import com.fongmi.android.tv.ui.custom.CustomSelector;
 import com.fongmi.android.tv.ui.custom.CustomTitleView;
-import com.fongmi.android.tv.ui.custom.dialog.SiteDialog;
+import com.fongmi.android.tv.ui.dialog.LocalConnectDialog;
+import com.fongmi.android.tv.ui.dialog.SiteDialog;
 import com.fongmi.android.tv.ui.presenter.FuncPresenter;
 import com.fongmi.android.tv.ui.presenter.HeaderPresenter;
 import com.fongmi.android.tv.ui.presenter.HistoryPresenter;
 import com.fongmi.android.tv.ui.presenter.ProgressPresenter;
 import com.fongmi.android.tv.ui.presenter.VodPresenter;
 import com.fongmi.android.tv.utils.Clock;
-import com.fongmi.android.tv.utils.FileChooser;
+import com.fongmi.android.tv.utils.ImgUtil;
+import com.fongmi.android.tv.utils.KeyUtil;
 import com.fongmi.android.tv.utils.Notify;
+import com.fongmi.android.tv.utils.PermissionUtil;
 import com.fongmi.android.tv.utils.ResUtil;
-import com.fongmi.android.tv.utils.Utils;
-import com.github.catvod.utils.Util;
+import com.fongmi.android.tv.utils.Util;
+import com.github.catvod.net.OkHttp;
 import com.google.common.collect.Lists;
 
 import org.greenrobot.eventbus.Subscribe;
 import org.greenrobot.eventbus.ThreadMode;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 
 public class HomeActivity extends BaseActivity implements CustomTitleView.Listener, VodPresenter.OnClickListener, FuncPresenter.OnClickListener, HistoryPresenter.OnClickListener {
 
-    private ArrayObjectAdapter mHistoryAdapter;
+    private static final String STATE_ACTION_HANDLED = "action_handled";
+    private static volatile int instanceCount;
+
+    public static boolean isRunning() {
+        return instanceCount > 0;
+    }
+
     private ActivityHomeBinding mBinding;
-    private HistoryPresenter mPresenter;
+    private ArrayObjectAdapter mHistoryAdapter;
+    private ArrayObjectAdapter mFuncAdapter;
     private ArrayObjectAdapter mAdapter;
+    private HistoryPresenter mPresenter;
+    private VodPresenter mVodPresenter;
     private SiteViewModel mViewModel;
-    private boolean confirm;
+    private Intent pendingAction;
+    private boolean actionReady;
     private Result mResult;
     private Clock mClock;
+
+    private Site getHome() {
+        return VodConfig.get().getHome();
+    }
+
+    private Config getConfig() {
+        return VodConfig.get().getConfig();
+    }
 
     @Override
     protected ViewBinding getBinding() {
@@ -78,19 +117,37 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        checkAction(intent);
+        setIntent(intent);
+        pendingAction = intent;
+        consumeAction();
     }
 
     @Override
-    protected void initView() {
-        mClock = Clock.create(mBinding.time).format("MM/dd HH:mm:ss");
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != ExternalPlayback.REQUEST_CODE) return;
+        setResult(resultCode, data);
+        finish();
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        instanceCount++;
+        SplashScreen.installSplashScreen(this);
+        super.onCreate(savedInstanceState);
+    }
+
+    @Override
+    protected void initView(Bundle savedInstanceState) {
+        if (savedInstanceState == null || !savedInstanceState.getBoolean(STATE_ACTION_HANDLED)) pendingAction = getIntent();
+        mResult = Result.empty();
+        mClock = Clock.create(mBinding.clock);
         mBinding.progressLayout.showProgress();
-        Updater.get().release().start();
-        Server.get().start();
+        Updater.get().start(this, false);
         setRecyclerView();
         setViewModel();
         setAdapter();
-        initConfig();
+        checkPermission();
     }
 
     @Override
@@ -106,112 +163,174 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
     }
 
     private void checkAction(Intent intent) {
-        if (Intent.ACTION_SEND.equals(intent.getAction())) {
-            DetailActivity.push(this, Uri.parse(intent.getStringExtra(Intent.EXTRA_TEXT)));
-        } else if (Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null) {
-            if ("text/plain".equals(intent.getType()) || Util.path(intent.getData()).endsWith(".m3u")) {
-                loadLive("file:/" + FileChooser.getPathFromUri(this, intent.getData()));
-            } else {
-                DetailActivity.push(this, intent.getData());
-            }
+        if (Intent.ACTION_SEND.equals(intent.getAction()) || Intent.ACTION_VIEW.equals(intent.getAction())) {
+            ExternalPlayback.open(this, intent, this::loadLive);
+        } else if (Intent.ACTION_SEARCH.equals(intent.getAction())) {
+            String keyword = intent.getStringExtra(SearchManager.QUERY);
+            if (!TextUtils.isEmpty(keyword)) SearchActivity.start(this, keyword);
         }
     }
 
+    private void consumeAction() {
+        if (!actionReady || pendingAction == null) return;
+        Intent intent = pendingAction;
+        pendingAction = null;
+        checkAction(intent);
+    }
+
+    @SuppressLint("RestrictedApi")
     private void setRecyclerView() {
         CustomSelector selector = new CustomSelector();
         selector.addPresenter(Integer.class, new HeaderPresenter());
         selector.addPresenter(String.class, new ProgressPresenter());
+        selector.addPresenter(Vod.class, new VodPresenter(this, Style.list()));
         selector.addPresenter(ListRow.class, new CustomRowPresenter(16), VodPresenter.class);
         selector.addPresenter(ListRow.class, new CustomRowPresenter(16), FuncPresenter.class);
-        selector.addPresenter(ListRow.class, new CustomRowPresenter(16), HistoryPresenter.class);
+        selector.addPresenter(ListRow.class, new CustomRowPresenter(16, FocusHighlight.ZOOM_FACTOR_SMALL, HorizontalGridView.FOCUS_SCROLL_ALIGNED), HistoryPresenter.class);
         mBinding.recycler.setAdapter(new ItemBridgeAdapter(mAdapter = new ArrayObjectAdapter(selector)));
         mBinding.recycler.setVerticalSpacing(ResUtil.dp2px(16));
     }
 
     private void setViewModel() {
         mViewModel = new ViewModelProvider(this).get(SiteViewModel.class);
-        mViewModel.result.observe(this, result -> {
-            mAdapter.remove("progress");
-            addVideo(mResult = result);
-        });
+        mViewModel.getAction().observe(this, result -> WebActivity.handleAction(this, result));
+        mViewModel.getResult().observe(this, this::onResult);
+    }
+
+    private void onResult(Result result) {
+        clearRecommendations();
+        addVideo(mResult = result);
+        Cache.clear().put(result);
     }
 
     private void setAdapter() {
-        mAdapter.add(getFuncRow());
+        mHistoryAdapter = new ArrayObjectAdapter(mPresenter = new HistoryPresenter(this));
+        mAdapter.add(new ListRow(mFuncAdapter = new ArrayObjectAdapter(new FuncPresenter(this))));
         mAdapter.add(R.string.home_history);
         mAdapter.add(R.string.home_recommend);
-        mHistoryAdapter = new ArrayObjectAdapter(mPresenter = new HistoryPresenter(this));
+    }
+
+    private void checkPermission() {
+        PermissionUtil.requestLocalNetwork(this, this::onNetworkPermissionResult);
+    }
+
+    private void onNetworkPermissionResult(boolean allGranted) {
+        PermissionUtil.requestNotify(this);
+        if (allGranted) DLNARendererService.start(this);
+        initConfig();
+        setTitle();
+        setLogo();
+    }
+
+    private void setTitle() {
+        List<String> items = Arrays.asList(getHome().getName(), getConfig().getName(), getString(R.string.app_name));
+        Optional<String> optional = items.stream().filter(s -> !TextUtils.isEmpty(s)).findFirst();
+        optional.ifPresent(s -> mBinding.title.setText(s));
     }
 
     private void initConfig() {
+        VodConfig.get().init().load(getCallback());
+        LiveConfig.get().init().load();
         WallConfig.get().init();
-        LiveConfig.get().init();
-        ApiConfig.get().init().load(getCallback());
     }
 
     private Callback getCallback() {
         return new Callback() {
             @Override
             public void success() {
-                mBinding.progressLayout.showContent();
-                checkAction(getIntent());
-                getHistory();
-                getVideo();
-                setFocus();
+                onConfigReady();
             }
 
             @Override
             public void error(String msg) {
-                mBinding.progressLayout.showContent();
-                mResult = Result.empty();
                 Notify.show(msg);
-                setFocus();
+                onConfigReady();
             }
         };
     }
 
+    private void onConfigReady() {
+        actionReady = true;
+        showContent();
+        consumeAction();
+    }
+
+    private void showContent() {
+        mBinding.progressLayout.showContent();
+        setFocus();
+    }
+
+    @Override
+    protected void onSaveInstanceState(@NonNull Bundle outState) {
+        outState.putBoolean(STATE_ACTION_HANDLED, pendingAction == null);
+        super.onSaveInstanceState(outState);
+    }
+
     private void loadLive(String url) {
+        if (isFinishing() || isDestroyed()) return;
         LiveConfig.load(Config.find(url, 1), new Callback() {
             @Override
             public void success() {
-                LiveActivity.start(getActivity());
+                if (getIntent().getBooleanExtra(ExternalPlayback.FORWARD_RESULT, false)) startActivityForResult(new Intent(HomeActivity.this, LiveActivity.class).putExtra("empty", LiveConfig.isEmpty()), ExternalPlayback.REQUEST_CODE);
+                else LiveActivity.start(getActivity());
+            }
+
+            @Override
+            public void error(String msg) {
+                Notify.show(msg);
+                if (getIntent().getBooleanExtra(ExternalPlayback.FORWARD_RESULT, false)) finish();
             }
         });
     }
 
     private void setFocus() {
-        mBinding.recycler.requestFocus();
+        mBinding.title.setSelected(true);
         App.post(() -> mBinding.title.setFocusable(true), 500);
+        if (!mBinding.title.hasFocus()) mBinding.recycler.requestFocus();
     }
 
     private void getVideo() {
         mResult = Result.empty();
-        int index = getRecommendIndex();
-        String home = ApiConfig.get().getHome().getName();
-        mBinding.title.setText(home.isEmpty() ? ResUtil.getString(R.string.app_name) : home);
-        if (mAdapter.size() > index) mAdapter.removeItems(index, mAdapter.size() - index);
-        if (ApiConfig.get().getHome().getKey().isEmpty()) return;
+        if (mAdapter.indexOf("progress") == -1) {
+            clearRecommendations();
+            mAdapter.add("progress");
+        }
         mViewModel.homeContent();
-        mAdapter.add("progress");
+    }
+
+    private void clearRecommendations() {
+        int index = getRecommendIndex();
+        if (mAdapter.size() > index) mAdapter.removeItems(index, mAdapter.size() - index);
     }
 
     private void addVideo(Result result) {
-        for (List<Vod> items : Lists.partition(result.getList(), Product.getColumn())) {
-            ArrayObjectAdapter adapter = new ArrayObjectAdapter(new VodPresenter(this));
-            adapter.setItems(items, null);
-            mAdapter.add(new ListRow(adapter));
-        }
+        Style style = result.getStyle(getHome().getStyle());
+        if (style.isList()) mAdapter.addAll(mAdapter.size(), result.getList());
+        else addGrid(result.getList(), style);
     }
 
-    private ListRow getFuncRow() {
-        ArrayObjectAdapter adapter = new ArrayObjectAdapter(new FuncPresenter(this));
-        adapter.add(Func.create(R.string.home_vod));
-        adapter.add(Func.create(R.string.home_live));
-        adapter.add(Func.create(R.string.home_search));
-        adapter.add(Func.create(R.string.home_keep));
-        adapter.add(Func.create(R.string.home_push));
-        adapter.add(Func.create(R.string.home_setting));
+    private void addGrid(List<Vod> items, Style style) {
+        List<ListRow> rows = new ArrayList<>();
+        if (mVodPresenter == null || !mVodPresenter.matches(style)) mVodPresenter = new VodPresenter(this, style);
+        for (List<Vod> part : Lists.partition(items, Product.getColumn(style))) rows.add(createVideoRow(part));
+        mAdapter.addAll(mAdapter.size(), rows);
+    }
+
+    private ListRow createVideoRow(List<Vod> items) {
+        ArrayObjectAdapter adapter = new ArrayObjectAdapter(mVodPresenter);
+        adapter.addAll(0, items);
         return new ListRow(adapter);
+    }
+
+    private void setFunc() {
+        List<Func> items = new ArrayList<>();
+        items.add(Func.create(R.string.home_vod));
+        if (LiveConfig.hasUrl()) items.add(Func.create(R.string.home_live));
+        items.add(Func.create(R.string.home_search));
+        items.add(Func.create(R.string.home_keep));
+        items.add(Func.create(R.string.home_push));
+        items.add(Func.create(R.string.home_setting));
+        mFuncAdapter.setItems(items, new BaseDiffCallback<Func>());
     }
 
     private void getHistory() {
@@ -225,8 +344,8 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
         boolean exist = recommendIndex - historyIndex == 2;
         if (renew) mHistoryAdapter = new ArrayObjectAdapter(mPresenter = new HistoryPresenter(this));
         if ((items.isEmpty() && exist) || (renew && exist)) mAdapter.removeItems(historyIndex, 1);
-        if ((items.size() > 0 && !exist) || (renew && exist)) mAdapter.add(historyIndex, new ListRow(mHistoryAdapter));
-        mHistoryAdapter.setItems(items, null);
+        if ((!items.isEmpty() && !exist) || (renew && exist)) mAdapter.add(historyIndex, new ListRow(mHistoryAdapter));
+        mHistoryAdapter.setItems(items, new BaseDiffCallback<History>());
     }
 
     private void setHistoryDelete(boolean delete) {
@@ -236,65 +355,122 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
 
     private void clearHistory() {
         mAdapter.removeItems(getHistoryIndex(), 1);
-        History.delete(ApiConfig.getCid());
+        History.clear(VodConfig.getCid());
         mPresenter.setDelete(false);
         mHistoryAdapter.clear();
     }
 
     private int getHistoryIndex() {
-        for (int i = 0; i < mAdapter.size(); i++) if (mAdapter.get(i).equals(R.string.home_history)) return i + 1;
-        return -1;
+        return mAdapter.indexOf(R.string.home_history) + 1;
     }
 
     private int getRecommendIndex() {
-        for (int i = 0; i < mAdapter.size(); i++) if (mAdapter.get(i).equals(R.string.home_recommend)) return i + 1;
-        return -1;
+        return mAdapter.indexOf(R.string.home_recommend) + 1;
     }
 
-    private void setConfirm() {
-        confirm = true;
-        Notify.show(R.string.app_exit);
-        App.post(() -> confirm = false, 5000);
+    private void setLogo() {
+        ImgUtil.logo(mBinding.logo);
     }
 
-    @Override
-    public void onItemClick(Func item) {
-        switch (item.getResId()) {
-            case R.string.home_vod:
-                VodActivity.start(this, mResult.clear());
+    @Subscribe(threadMode = ThreadMode.MAIN)
+    public void onConfigEvent(ConfigEvent event) {
+        switch (event.type()) {
+            case VOD:
+                RefreshEvent.history();
+                RefreshEvent.home();
+                setLogo();
                 break;
-            case R.string.home_live:
+            case COMMON:
+                setFunc();
+                break;
+            case BOOT:
                 LiveActivity.start(this);
-                break;
-            case R.string.home_search:
-                SearchActivity.start(this);
-                break;
-            case R.string.home_keep:
-                KeepActivity.start(this);
-                break;
-            case R.string.home_push:
-                PushActivity.start(this);
-                break;
-            case R.string.home_setting:
-                SettingActivity.start(this);
                 break;
         }
     }
 
+    @Subscribe(threadMode = ThreadMode.MAIN)
+    public void onRefreshEvent(RefreshEvent event) {
+        switch (event.getType()) {
+            case HOME:
+                getVideo();
+                setTitle();
+                break;
+            case HISTORY:
+                getHistory();
+                break;
+            case SIZE:
+                getVideo();
+                getHistory(true);
+                break;
+        }
+    }
+
+    @Subscribe(threadMode = ThreadMode.MAIN)
+    public void onHomeContent(RefreshEvent.HomeContent event) {
+        Site site = getHome();
+        if (event.matchesSite(site.getKey())) mViewModel.refreshHomeContent(site);
+    }
+
+    @Subscribe(threadMode = ThreadMode.MAIN)
+    public void onServerEvent(ServerEvent event) {
+        switch (event.type()) {
+            case SEARCH:
+                SearchActivity.start(this, event.text());
+                break;
+            case PUSH:
+                VideoActivity.push(this, event.text());
+                break;
+        }
+    }
+
+    @Subscribe(threadMode = ThreadMode.MAIN)
+    public void onCastEvent(CastEvent event) {
+        if (VodConfig.get().getConfig().equals(event.config())) VideoActivity.cast(this, event.history());
+        else VodConfig.load(event.config(), getCallback(event));
+    }
+
+    private Callback getCallback(CastEvent event) {
+        return new Callback() {
+            @Override
+            public void success() {
+                onCastEvent(event);
+            }
+
+            @Override
+            public void error(String msg) {
+                Notify.show(msg);
+            }
+        };
+    }
+
+    @Override
+    public void onItemClick(Func item) {
+        if (item.getResId() == R.string.home_vod) VodActivity.start(this, mResult);
+        else if (item.getResId() == R.string.home_live) LiveActivity.start(this);
+        else if (item.getResId() == R.string.home_keep) KeepActivity.start(this);
+        else if (item.getResId() == R.string.home_push) LocalConnectDialog.show(this, "push");
+        else if (item.getResId() == R.string.home_search) SearchActivity.start(this);
+        else if (item.getResId() == R.string.home_setting) SettingActivity.start(this);
+    }
+
     @Override
     public void onItemClick(Vod item) {
-        DetailActivity.start(this, item.getVodId(), item.getVodName(), item.getVodPic());
+        if (item.isAction()) mViewModel.action(getHome().getKey(), item.getAction());
+        else if (getHome().isIndex()) CollectActivity.start(this, item.getName());
+        else VideoActivity.start(this, getHome().getKey(), item, null);
     }
 
     @Override
     public boolean onLongClick(Vod item) {
-        CollectActivity.start(this, item.getVodName());
+        if (item.isAction()) return false;
+        CollectActivity.start(this, item.getName());
         return true;
     }
 
     @Override
     public void onItemClick(History item) {
-        DetailActivity.start(this, item.getSiteKey(), item.getVodId(), item.getVodName(), item.getVodPic());
+        VideoActivity.start(this, item.getSiteKey(), item.getVodId(), item.getVodName(), item.getVodPic());
     }
 
     @Override
@@ -314,80 +490,23 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
 
     @Override
     public void showDialog() {
-        SiteDialog.create(this).show();
+        SiteDialog.create().show(this);
     }
 
     @Override
-    public void setSite(Site item) {
-        ApiConfig.get().setHome(item);
+    public void onRefresh() {
         getVideo();
     }
 
     @Override
-    public void onChanged() {
-    }
-
-    @Subscribe(threadMode = ThreadMode.MAIN)
-    public void onRefreshEvent(RefreshEvent event) {
-        super.onRefreshEvent(event);
-        switch (event.getType()) {
-            case VIDEO:
-                getVideo();
-                break;
-            case IMAGE:
-                int index = getRecommendIndex();
-                mAdapter.notifyArrayItemRangeChanged(index, mAdapter.size() - index);
-                break;
-            case HISTORY:
-                getHistory();
-                break;
-            case SIZE:
-                getVideo();
-                getHistory(true);
-                break;
-        }
-    }
-
-    @Subscribe(threadMode = ThreadMode.MAIN)
-    public void onServerEvent(ServerEvent event) {
-        switch (event.getType()) {
-            case SEARCH:
-                CollectActivity.start(this, event.getText(), true);
-                break;
-            case PUSH:
-                DetailActivity.push(this, event.getText(), true);
-                break;
-        }
-    }
-
-    @Subscribe(threadMode = ThreadMode.MAIN)
-    public void onCastEvent(CastEvent event) {
-        if (ApiConfig.get().getConfig().equals(event.getConfig())) {
-            DetailActivity.cast(this, event.getHistory().update(ApiConfig.getCid()));
-        } else {
-            ApiConfig.load(event.getConfig(), getCallback(event));
-        }
-    }
-
-    private Callback getCallback(CastEvent event) {
-        return new Callback() {
-            @Override
-            public void success() {
-                RefreshEvent.history();
-                RefreshEvent.video();
-                onCastEvent(event);
-            }
-
-            @Override
-            public void error(String msg) {
-                Notify.show(msg);
-            }
-        };
+    public void setSite(Site item) {
+        VodConfig.get().setHome(item);
     }
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        if (Utils.isMenuKey(event)) showDialog();
+        if (KeyUtil.isMenuKey(event)) showDialog();
+        if (KeyUtil.isActionDown(event) & KeyUtil.isDownKey(event) && getCurrentFocus() == mBinding.title) return mBinding.recycler.getChildAt(0).requestFocus();
         return super.dispatchKeyEvent(event);
     }
 
@@ -404,27 +523,36 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
     }
 
     @Override
-    public void onBackPressed() {
+    protected void onBackInvoked() {
         if (mBinding.progressLayout.isProgress()) {
-            mBinding.progressLayout.showContent();
+            showContent();
         } else if (mPresenter.isDelete()) {
             setHistoryDelete(false);
         } else if (mBinding.recycler.getSelectedPosition() != 0) {
             mBinding.recycler.scrollToPosition(0);
-        } else if (!confirm) {
-            setConfirm();
         } else {
-            finish();
+            if (PlaybackService.isRunning()) Util.moveToBackground(this);
+            else super.onBackInvoked();
         }
     }
 
     @Override
     protected void onDestroy() {
+        if (--instanceCount == 0 && !isChangingConfigurations()) {
+            BackupManager.backup();
+            releaseResources();
+        }
         super.onDestroy();
-        WallConfig.get().clear();
+    }
+
+    public static void releaseResources() {
+        if (isRunning() || PlaybackService.isRunning()) return;
+        DLNARendererService.stop(App.get());
         LiveConfig.get().clear();
-        ApiConfig.get().clear();
-        Server.get().stop();
+        VodConfig.get().destroy();
+        OkHttp.get().clear();
         Source.get().exit();
+        Server.get().stop();
+        NodeRuntime.get().releaseIfUnused();
     }
 }

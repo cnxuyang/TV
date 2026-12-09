@@ -6,7 +6,7 @@ import android.view.ViewGroup;
 import androidx.annotation.NonNull;
 import androidx.recyclerview.widget.RecyclerView;
 
-import com.fongmi.android.tv.api.ApiConfig;
+import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.databinding.AdapterDohBinding;
 import com.github.catvod.bean.Doh;
 
@@ -14,13 +14,18 @@ import java.util.List;
 
 public class DohAdapter extends RecyclerView.Adapter<DohAdapter.ViewHolder> {
 
-    private final OnClickListener mListener;
+    private final OnClickListener listener;
     private final List<Doh> mItems;
     private int select;
 
     public DohAdapter(OnClickListener listener) {
-        this.mItems = ApiConfig.get().getDoh();
-        this.mListener = listener;
+        this.mItems = VodConfig.get().getDoh();
+        this.listener = listener;
+    }
+
+    public interface OnClickListener {
+
+        void onItemClick(Doh item);
     }
 
     public void setSelect(int select) {
@@ -29,11 +34,6 @@ public class DohAdapter extends RecyclerView.Adapter<DohAdapter.ViewHolder> {
 
     public int getSelect() {
         return select;
-    }
-
-    public interface OnClickListener {
-
-        void onItemClick(Doh item);
     }
 
     @Override
@@ -51,11 +51,11 @@ public class DohAdapter extends RecyclerView.Adapter<DohAdapter.ViewHolder> {
     public void onBindViewHolder(@NonNull ViewHolder holder, int position) {
         Doh item = mItems.get(position);
         holder.binding.text.setText(item.getName());
-        holder.binding.text.setActivated(select == position);
-        holder.binding.text.setOnClickListener(v -> mListener.onItemClick(item));
+        holder.binding.text.setSelected(select == position);
+        holder.binding.text.setOnClickListener(v -> listener.onItemClick(item));
     }
 
-    public static class ViewHolder extends RecyclerView.ViewHolder {
+    public class ViewHolder extends RecyclerView.ViewHolder {
 
         private final AdapterDohBinding binding;
 

@@ -1,89 +1,44 @@
 package com.fongmi.quickjs.utils;
 
-import com.fongmi.quickjs.bean.Req;
-import com.github.catvod.net.OkHttp;
-import com.github.catvod.utils.Json;
-import com.github.catvod.utils.Util;
-import com.google.common.net.HttpHeaders;
-import com.whl.quickjs.wrapper.JSObject;
-import com.whl.quickjs.wrapper.QuickJSContext;
-
-import java.util.List;
-import java.util.Map;
-import java.util.concurrent.TimeUnit;
-
-import okhttp3.Call;
-import okhttp3.FormBody;
-import okhttp3.Headers;
-import okhttp3.MediaType;
-import okhttp3.OkHttpClient;
-import okhttp3.Request;
-import okhttp3.RequestBody;
-import okhttp3.Response;
+import com.fongmi.quickjs.QuickJS;
+import com.github.catvod.net.Net;
+import com.github.catvod.net.NetOptions;
+import com.github.catvod.net.NetSocket;
+import com.google.gson.JsonObject;
 
 public class Connect {
 
-    public static Call to(String url, Req req) {
-        OkHttpClient client = req.getRedirect() == 1 ? OkHttp.client() : OkHttp.noRedirect();
-        client = client.newBuilder().connectTimeout(req.getTimeout(), TimeUnit.MILLISECONDS).readTimeout(req.getTimeout(), TimeUnit.MILLISECONDS).writeTimeout(req.getTimeout(), TimeUnit.MILLISECONDS).build();
-        return client.newCall(getRequest(url, req, Headers.of(req.getHeader())));
+    public static Object event(NetSocket.Event event) {
+        JsonObject object = new JsonObject();
+        object.addProperty("type", event.type);
+        if (event.type.equals("message")) object.addProperty("binary", event.binary);
+        if (event.type.equals("open") || event.type.equals("close") || event.type.equals("retry")) object.addProperty("code", event.code);
+        if (event.reason != null) object.addProperty("reason", event.reason);
+        if (event.error != null) object.addProperty("error", event.error);
+        if (event.type.equals("message") && !event.binary) return new QuickJS.Text(object.toString(), "content", (String) event.content);
+        return event.binary ? new QuickJS.Binary(object.toString(), "content", (byte[]) event.content) : new QuickJS.Json(object.toString());
     }
 
-    public static JSObject success(QuickJSContext ctx, Req req, Response res) {
+    public static Object result(NetOptions options, Net.Result result) {
         try {
-            JSObject jsObject = ctx.createNewJSObject();
-            JSObject jsHeader = ctx.createNewJSObject();
-            setHeader(ctx, res, jsHeader);
-            jsObject.setProperty("headers", jsHeader);
-            if (req.getBuffer() == 0) jsObject.setProperty("content", new String(res.body().bytes(), req.getCharset()));
-            if (req.getBuffer() == 1) jsObject.setProperty("content", JSUtil.toArray(ctx, res.body().bytes()));
-            if (req.getBuffer() == 2) jsObject.setProperty("content", Util.base64(res.body().bytes()));
-            return jsObject;
+            Object[] parts = result.parts(options);
+            String json = (String) parts[0];
+            return result.error == null ? content(options, json, parts[1]) : new QuickJS.Text(json, "content", "");
         } catch (Exception e) {
-            return error(ctx);
+            return error(e);
         }
     }
 
-    public static JSObject error(QuickJSContext ctx) {
-        JSObject jsObject = ctx.createNewJSObject();
-        JSObject jsHeader = ctx.createNewJSObject();
-        jsObject.setProperty("headers", jsHeader);
-        jsObject.setProperty("content", "");
-        return jsObject;
+    private static Object content(NetOptions options, String json, Object body) {
+        return switch (options.getBuffer()) {
+            case 0, 2 -> new QuickJS.Text(json, "content", (String) body);
+            case 1 -> new QuickJS.ByteArray(json, "content", (byte[]) body);
+            case 3 -> new QuickJS.Binary(json, "content", (byte[]) body);
+            default -> throw new IllegalArgumentException("Buffer must be an integer from 0 to 3");
+        };
     }
 
-    private static Request getRequest(String url, Req req, Headers headers) {
-        if (req.getMethod().equalsIgnoreCase("post")) {
-            return new Request.Builder().url(url).headers(headers).post(getPostBody(req, headers.get(HttpHeaders.CONTENT_TYPE))).build();
-        } else if (req.getMethod().equalsIgnoreCase("header")) {
-            return new Request.Builder().url(url).headers(headers).head().build();
-        } else {
-            return new Request.Builder().url(url).headers(headers).get().build();
-        }
-    }
-
-    private static RequestBody getPostBody(Req req, String contentType) {
-        if (req.getData() != null && req.getPostType().equals("json")) return getJsonBody(req);
-        if (req.getData() != null && req.getPostType().equals("form")) return getFormBody(req);
-        if (req.getBody() != null && contentType != null) return RequestBody.create(req.getBody(), MediaType.get(contentType));
-        return RequestBody.create("", null);
-    }
-
-    private static RequestBody getJsonBody(Req req) {
-        return RequestBody.create(req.getData().toString(), MediaType.get("application/json"));
-    }
-
-    private static RequestBody getFormBody(Req req) {
-        FormBody.Builder formBody = new FormBody.Builder();
-        Map<String, String> params = Json.toMap(req.getData());
-        for (String key : params.keySet()) formBody.add(key, params.get(key));
-        return formBody.build();
-    }
-
-    private static void setHeader(QuickJSContext ctx, Response res, JSObject object) {
-        for (Map.Entry<String, List<String>> entry : res.headers().toMultimap().entrySet()) {
-            if (entry.getValue().size() == 1) object.setProperty(entry.getKey(), entry.getValue().get(0));
-            if (entry.getValue().size() >= 2) object.setProperty(entry.getKey(), JSUtil.toArray(ctx, entry.getValue()));
-        }
+    public static Object error(Throwable error) {
+        return result(new NetOptions(), Net.Result.failure(error));
     }
 }

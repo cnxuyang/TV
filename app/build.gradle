@@ -1,129 +1,150 @@
+import com.android.build.api.artifact.SingleArtifact
+import com.fongmi.gradle.AbiApkPackaging
+import com.fongmi.gradle.GenerateObfuscationDictionaryTask
+
 plugins {
-    id 'com.android.application'
+    alias libs.plugins.android.application
+}
+
+def localProps = new Properties()
+rootProject.file('local.properties').withInputStream {
+    localProps.load(it)
 }
 
 android {
-    compileSdk 33
-    flavorDimensions "mode", "api", "abi"
+    namespace = 'com.fongmi.android.tv'
+
+    compileSdk libs.versions.compileSdk.get().toInteger()
 
     defaultConfig {
         applicationId "com.fongmi.android.tv"
-        minSdk 21
-        targetSdk 28
+        minSdk libs.versions.minSdk.get().toInteger()
+        targetSdk libs.versions.targetSdk.get().toInteger()
+        versionCode 593
+        versionName "5.9.3"
+        manifestPlaceholders.runtimeCatalog = providers.gradleProperty('tvRuntimeCatalog').getOrElse('https://github.com/FongMi/Release/releases/download/module/catalog.json')
         javaCompileOptions {
             annotationProcessorOptions {
-                arguments = ["room.schemaLocation": "$projectDir/schemas".toString()]
+                arguments = ["room.schemaLocation": "$projectDir/schemas".toString(), "eventBusIndex": "com.fongmi.android.tv.event.EventIndex"]
             }
         }
     }
 
+    flavorDimensions = ["device"]
+
     productFlavors {
         leanback {
-            dimension "mode"
-            versionCode 205
-            versionName "2.0.5"
+            dimension "device"
         }
         mobile {
-            dimension "mode"
-            versionCode 205
-            versionName "2.0.5"
+            dimension "device"
         }
-        java {
-            dimension "api"
-        }
-        python {
-            dimension "api"
-        }
-        armeabi_v7a {
-            dimension "abi"
-            //noinspection ChromeOsAbiSupport
-            ndk { abiFilters "armeabi-v7a" }
-        }
-        arm64_v8a {
-            dimension "abi"
-            //noinspection ChromeOsAbiSupport
-            ndk { abiFilters "arm64-v8a" }
+    }
+
+    splits {
+        abi {
+            enable = true
+            reset()
+            include "arm64-v8a", "armeabi-v7a"
+            universalApk = false
         }
     }
 
     buildFeatures {
-        viewBinding true
+        buildConfig = true
+        viewBinding = true
+    }
+
+    signingConfigs {
+        release {
+            storeFile file(localProps['storeFile'])
+            keyAlias localProps['keyAlias']
+            keyPassword localProps['storePassword']
+            storePassword localProps['storePassword']
+        }
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.release
+        }
         release {
-            minifyEnabled true
-            zipAlignEnabled true
-            shrinkResources true
+            minifyEnabled = true
+            shrinkResources = true
+            signingConfig = signingConfigs.release
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
 
-    packagingOptions {
-        exclude 'META-INF/beans.xml'
-    }
-
-    compileOptions {
-        sourceCompatibility JavaVersion.VERSION_11
-        targetCompatibility JavaVersion.VERSION_11
-    }
-
-    android.applicationVariants.all {
-        variant -> variant.outputs.all {
-            output -> outputFileName = "${variant.productFlavors[0].name}-${variant.productFlavors[1].name}-${variant.productFlavors[2].name}.apk"
+    configurations.configureEach {
+        exclude group: 'stax', module: 'stax-api'
+        exclude group: 'xpp3', module: 'xpp3'
+        exclude group: 'com.android.support'
+        resolutionStrategy {
+            force libs.okhttp
         }
     }
 
     lint {
-        abortOnError false
         disable 'UnsafeOptInUsageError'
+        disable 'ExpiredTargetSdkVersion'
+    }
+
+    compileOptions {
+        coreLibraryDesugaringEnabled = true
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
     }
 }
 
-dependencies {
-    implementation project(':hook')
-    implementation project(':tvbus')
-    implementation project(':catvod')
-    implementation project(':quickjs')
-    implementation project(':thunder')
-    implementation project(':jianpian')
-    implementation project(':forcetech')
-    implementation project(':ijkplayer')
-    //pythonImplementation project(':pyramid')
-    implementation 'androidx.media3:media3-database:' + media3Version
-    implementation 'androidx.media3:media3-datasource:' + media3Version
-    implementation 'androidx.media3:media3-datasource-okhttp:' + media3Version
-    implementation 'androidx.media3:media3-datasource-rtmp:' + media3Version
-    implementation 'androidx.media3:media3-exoplayer:' + media3Version
-    implementation 'androidx.media3:media3-exoplayer-dash:' + media3Version
-    implementation 'androidx.media3:media3-exoplayer-hls:' + media3Version
-    implementation 'androidx.media3:media3-exoplayer-rtsp:' + media3Version
-    implementation 'androidx.media3:media3-exoplayer-smoothstreaming:' + media3Version
-    implementation 'androidx.media3:media3-extractor:' + media3Version
-    implementation 'androidx.media3:media3-session:' + media3Version
-    implementation 'androidx.media3:media3-ui:1.1.1'
-    implementation 'androidx.appcompat:appcompat:1.6.1'
-    implementation 'androidx.biometric:biometric:1.1.0'
-    implementation 'androidx.lifecycle:lifecycle-viewmodel:2.5.1'
-    implementation 'androidx.room:room-runtime:2.5.2'
-    implementation 'cat.ereza:customactivityoncrash:2.4.0'
-    implementation 'com.github.bassaer:materialdesigncolors:1.0.0'
-    implementation 'com.github.bumptech.glide:glide:4.15.1'
-    implementation 'com.github.bumptech.glide:annotations:4.15.1'
-    implementation 'com.github.bumptech.glide:okhttp3-integration:4.15.1'
-    implementation 'com.github.TeamNewPipe:NewPipeExtractor:340095515d45ecbee576872c7198992ebd8e4f08'
-    implementation 'com.google.android.material:material:1.9.0'
-    implementation 'com.google.zxing:core:3.3.0'
-    implementation 'com.guolindev.permissionx:permissionx:1.7.1'
-    implementation 'org.greenrobot:eventbus:3.3.1'
-    implementation 'org.nanohttpd:nanohttpd:2.3.1'
-    implementation('org.simpleframework:simple-xml:2.7.1') { exclude group: 'stax', module: 'stax-api' exclude group: 'xpp3', module: 'xpp3' }
-    leanbackImplementation 'androidx.leanback:leanback:1.2.0-alpha02'
-    leanbackImplementation 'me.jessyan:autosize:1.2.1'
-    mobileImplementation 'androidx.swiperefreshlayout:swiperefreshlayout:1.1.0'
-    mobileImplementation 'com.github.chrisbanes:PhotoView:2.3.0'
-    mobileImplementation 'com.github.devin1014.DLNA-Cast:dlna-dmc:V1.0.0'
-    mobileImplementation('com.journeyapps:zxing-android-embedded:4.3.0') { transitive = false }
-    annotationProcessor 'androidx.room:room-compiler:2.5.2'
-    annotationProcessor 'com.github.bumptech.glide:compiler:4.15.1'
+androidComponents.onVariants(androidComponents.selector().withBuildType('release')) { variant ->
+    def dictionary = tasks.register("generate${variant.name.capitalize()}ObfuscationDictionary", GenerateObfuscationDictionaryTask) { task ->
+        task.versionCode.set(variant.outputs.first().versionCode)
+        task.outputDirectory.set(layout.buildDirectory.dir("generated/obfuscation/${variant.name}"))
+    }
+    variant.proguardFiles.add(dictionary.flatMap { it.outputDirectory.file('dictionary.pro') })
 }
+
+AbiApkPackaging.configure(project, SingleArtifact.APK.INSTANCE)
+
+dependencies {
+    implementation fileTree(dir: "libs", include: ["*.aar"])
+    implementation project(':catvod')
+    implementation libs.appcompat
+    implementation libs.concurrent.futures
+    implementation libs.lifecycle.service
+    implementation libs.media
+    implementation libs.palette
+    implementation libs.recyclerview
+    implementation libs.room.runtime
+    implementation libs.splashscreen
+    implementation libs.swiperefreshlayout
+    implementation libs.viewpager2
+    implementation libs.android.gif.drawable
+    implementation libs.bundles.glide
+    implementation libs.bundles.jupnp
+    implementation libs.customactivityoncrash
+    implementation libs.eventbus
+    implementation libs.flexbox
+    implementation libs.rtmp.client
+    implementation libs.lottie
+    implementation libs.material
+    implementation libs.materialdesigncolors
+    implementation libs.jsoup
+    implementation libs.nanohttpd
+    implementation libs.newpipeextractor
+    implementation libs.permissionx
+    implementation libs.protobuf.javalite
+    implementation libs.simple.xml
+    implementation libs.textdrawable
+    leanbackImplementation libs.leanback
+    leanbackImplementation libs.androidautosize
+    mobileImplementation libs.biometric
+    mobileImplementation libs.zxing.android.embedded
+    annotationProcessor libs.room.compiler
+    annotationProcessor libs.eventbus.annotation.processor
+    annotationProcessor libs.glide.compiler
+    coreLibraryDesugaring libs.desugar
+}
+
+if (file('test.gradle').isFile()) apply from: 'test.gradle'

@@ -1,9 +1,7 @@
 package com.fongmi.android.tv.ui.fragment;
 
-import android.Manifest;
-import android.app.Activity;
-import android.content.Intent;
 import android.view.LayoutInflater;
+import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
 
@@ -13,66 +11,74 @@ import androidx.viewbinding.ViewBinding;
 
 import com.fongmi.android.tv.BuildConfig;
 import com.fongmi.android.tv.R;
-import com.fongmi.android.tv.Setting;
 import com.fongmi.android.tv.Updater;
-import com.fongmi.android.tv.api.ApiConfig;
-import com.fongmi.android.tv.api.LiveConfig;
-import com.fongmi.android.tv.api.WallConfig;
+import com.fongmi.android.tv.api.config.LiveConfig;
+import com.fongmi.android.tv.api.config.VodConfig;
+import com.fongmi.android.tv.api.config.WallConfig;
 import com.fongmi.android.tv.bean.Config;
 import com.fongmi.android.tv.bean.Live;
 import com.fongmi.android.tv.bean.Site;
 import com.fongmi.android.tv.databinding.FragmentSettingBinding;
+import com.fongmi.android.tv.db.BackupManager;
+import com.fongmi.android.tv.event.ConfigEvent;
 import com.fongmi.android.tv.event.RefreshEvent;
 import com.fongmi.android.tv.impl.Callback;
-import com.fongmi.android.tv.impl.ConfigCallback;
-import com.fongmi.android.tv.impl.LiveCallback;
-import com.fongmi.android.tv.impl.SiteCallback;
-import com.fongmi.android.tv.ui.activity.MainActivity;
+import com.fongmi.android.tv.impl.ConfigListener;
+import com.fongmi.android.tv.impl.LiveListener;
+import com.fongmi.android.tv.impl.SiteListener;
+import com.fongmi.android.tv.setting.PlayerSetting;
+import com.fongmi.android.tv.setting.Setting;
+import com.fongmi.android.tv.ui.activity.HomeActivity;
 import com.fongmi.android.tv.ui.base.BaseFragment;
-import com.fongmi.android.tv.ui.custom.dialog.ConfigDialog;
-import com.fongmi.android.tv.ui.custom.dialog.HistoryDialog;
-import com.fongmi.android.tv.ui.custom.dialog.LiveDialog;
-import com.fongmi.android.tv.ui.custom.dialog.SiteDialog;
-import com.fongmi.android.tv.utils.FileChooser;
+import com.fongmi.android.tv.ui.dialog.ConfigDialog;
+import com.fongmi.android.tv.ui.dialog.DeviceConnectDialog;
+import com.fongmi.android.tv.ui.dialog.HistoryDialog;
+import com.fongmi.android.tv.ui.dialog.LiveDialog;
+import com.fongmi.android.tv.ui.dialog.RestoreDialog;
+import com.fongmi.android.tv.ui.dialog.SiteDialog;
+import com.fongmi.android.tv.ui.dialog.ThemeDialog;
 import com.fongmi.android.tv.utils.FileUtil;
 import com.fongmi.android.tv.utils.Notify;
+import com.fongmi.android.tv.utils.PermissionUtil;
 import com.fongmi.android.tv.utils.ResUtil;
-import com.fongmi.android.tv.utils.Utils;
 import com.github.catvod.bean.Doh;
 import com.github.catvod.net.OkHttp;
-import com.github.catvod.utils.Path;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
-import com.permissionx.guolindev.PermissionX;
+
+import org.greenrobot.eventbus.EventBus;
+import org.greenrobot.eventbus.Subscribe;
+import org.greenrobot.eventbus.ThreadMode;
 
 import java.util.ArrayList;
 import java.util.List;
 
-public class SettingFragment extends BaseFragment implements ConfigCallback, SiteCallback, LiveCallback {
+public class SettingFragment extends BaseFragment implements ConfigListener, SiteListener, LiveListener, ThemeDialog.Listener {
 
     private FragmentSettingBinding mBinding;
-    private String[] render;
-    private String[] decode;
-    private String[] player;
-    private String[] scale;
     private String[] size;
-    private int type;
 
     public static SettingFragment newInstance() {
         return new SettingFragment();
     }
 
+    private String getThemeText() {
+        int color = Setting.getThemeColor();
+        if (color == -1) return getString(R.string.setting_off);
+        return getString(color == 0 ? R.string.setting_auto : R.string.setting_custom);
+    }
+
     private int getDohIndex() {
-        return Math.max(0, ApiConfig.get().getDoh().indexOf(Doh.objectFrom(Setting.getDoh())));
+        return Math.max(0, VodConfig.get().getDoh().indexOf(Doh.objectFrom(Setting.getDoh())));
     }
 
     private String[] getDohList() {
         List<String> list = new ArrayList<>();
-        for (Doh item : ApiConfig.get().getDoh()) list.add(item.getName());
+        for (Doh item : VodConfig.get().getDoh()) list.add(item.getName());
         return list.toArray(new String[0]);
     }
 
-    private MainActivity getRoot() {
-        return (MainActivity) getActivity();
+    private HomeActivity getRoot() {
+        return (HomeActivity) requireActivity();
     }
 
     @Override
@@ -82,17 +88,20 @@ public class SettingFragment extends BaseFragment implements ConfigCallback, Sit
 
     @Override
     protected void initView() {
-        mBinding.vodUrl.setText(ApiConfig.getDesc());
+        EventBus.getDefault().register(this);
+        mBinding.vodUrl.setText(VodConfig.getDesc());
         mBinding.liveUrl.setText(LiveConfig.getDesc());
         mBinding.wallUrl.setText(WallConfig.getDesc());
-        mBinding.dohText.setText(getDohList()[getDohIndex()]);
         mBinding.versionText.setText(BuildConfig.VERSION_NAME);
-        mBinding.sizeText.setText((size = ResUtil.getStringArray(R.array.select_size))[Setting.getSize()]);
-        mBinding.scaleText.setText((scale = ResUtil.getStringArray(R.array.select_scale))[Setting.getScale()]);
-        mBinding.playerText.setText((player = ResUtil.getStringArray(R.array.select_player))[Setting.getPlayer()]);
-        mBinding.decodeText.setText((decode = ResUtil.getStringArray(R.array.select_decode))[Setting.getDecode()]);
-        mBinding.renderText.setText((render = ResUtil.getStringArray(R.array.select_render))[Setting.getRender()]);
+        setOtherText();
         setCacheText();
+    }
+
+    private void setOtherText() {
+        mBinding.themeColorText.setText(getThemeText());
+        mBinding.dohText.setText(getDohList()[getDohIndex()]);
+        mBinding.incognitoText.setText(Setting.getSwitch(Setting.isIncognito()));
+        mBinding.sizeText.setText((size = ResUtil.getStringArray(R.array.select_size))[PlayerSetting.getSize()]);
     }
 
     private void setCacheText() {
@@ -107,51 +116,54 @@ public class SettingFragment extends BaseFragment implements ConfigCallback, Sit
     @Override
     protected void initEvent() {
         mBinding.vod.setOnClickListener(this::onVod);
+        mBinding.doh.setOnClickListener(this::setDoh);
         mBinding.live.setOnClickListener(this::onLive);
         mBinding.wall.setOnClickListener(this::onWall);
+        mBinding.size.setOnClickListener(this::setSize);
         mBinding.cache.setOnClickListener(this::onCache);
+        mBinding.backup.setOnClickListener(this::onBackup);
+        mBinding.player.setOnClickListener(this::onPlayer);
+        mBinding.module.setOnClickListener(this::onModule);
+        mBinding.restore.setOnClickListener(this::onRestore);
         mBinding.version.setOnClickListener(this::onVersion);
+        mBinding.vod.setOnLongClickListener(this::onVodEdit);
         mBinding.vodHome.setOnClickListener(this::onVodHome);
+        mBinding.live.setOnLongClickListener(this::onLiveEdit);
         mBinding.liveHome.setOnClickListener(this::onLiveHome);
+        mBinding.wall.setOnLongClickListener(this::onWallEdit);
+        mBinding.incognito.setOnClickListener(this::setIncognito);
         mBinding.vodHistory.setOnClickListener(this::onVodHistory);
-        mBinding.version.setOnLongClickListener(this::onVersionDev);
+        mBinding.themeColor.setOnClickListener(this::onThemeColor);
         mBinding.liveHistory.setOnClickListener(this::onLiveHistory);
-        mBinding.player.setOnLongClickListener(this::onPlayerSetting);
         mBinding.wallDefault.setOnClickListener(this::setWallDefault);
         mBinding.wallRefresh.setOnClickListener(this::setWallRefresh);
-        mBinding.player.setOnClickListener(this::setPlayer);
-        mBinding.decode.setOnClickListener(this::setDecode);
-        mBinding.render.setOnClickListener(this::setRender);
-        mBinding.scale.setOnClickListener(this::setScale);
-        mBinding.size.setOnClickListener(this::setSize);
-        mBinding.doh.setOnClickListener(this::setDoh);
+        mBinding.wallRefresh.setOnLongClickListener(this::onWallHistory);
+        mBinding.settingToolbar.setOnMenuItemClickListener(this::onMenuItemClick);
+    }
+
+    private boolean onMenuItemClick(MenuItem item) {
+        if (item.getItemId() != R.id.deviceConnect) return false;
+        DeviceConnectDialog.show(requireActivity());
+        return true;
     }
 
     @Override
     public void setConfig(Config config) {
-        if (config.getUrl().startsWith("file") && !Utils.hasPermission(getActivity())) {
-            PermissionX.init(this).permissions(Manifest.permission.WRITE_EXTERNAL_STORAGE).request((allGranted, grantedList, deniedList) -> load(config));
-        } else {
-            load(config);
-        }
+        if (config.getUrl().startsWith("file")) PermissionUtil.requestFile(this, allGranted -> load(config));
+        else load(config);
     }
 
     private void load(Config config) {
         switch (config.getType()) {
             case 0:
-                Notify.progress(getActivity());
-                ApiConfig.load(config, getCallback());
-                mBinding.vodUrl.setText(config.getDesc());
+                VodConfig.load(config, getCallback());
                 break;
             case 1:
-                Notify.progress(getActivity());
                 LiveConfig.load(config, getCallback());
-                mBinding.liveUrl.setText(config.getDesc());
                 break;
             case 2:
-                Notify.progress(getActivity());
+                Setting.putWall(0);
                 WallConfig.load(config, getCallback());
-                mBinding.wallUrl.setText(config.getDesc());
                 break;
         }
     }
@@ -159,51 +171,27 @@ public class SettingFragment extends BaseFragment implements ConfigCallback, Sit
     private Callback getCallback() {
         return new Callback() {
             @Override
+            public void start() {
+                Notify.progress(requireActivity());
+            }
+
+            @Override
             public void success() {
-                setConfig();
+                Notify.dismiss();
+                setCacheText();
             }
 
             @Override
             public void error(String msg) {
+                Notify.dismiss();
                 Notify.show(msg);
-                setConfig();
             }
         };
     }
 
-    private void setConfig() {
-        switch (type) {
-            case 0:
-                setCacheText();
-                Notify.dismiss();
-                RefreshEvent.video();
-                RefreshEvent.config();
-                mBinding.vodUrl.setText(ApiConfig.getDesc());
-                mBinding.liveUrl.setText(LiveConfig.getDesc());
-                mBinding.wallUrl.setText(WallConfig.getDesc());
-                break;
-            case 1:
-                setCacheText();
-                Notify.dismiss();
-                RefreshEvent.config();
-                mBinding.liveUrl.setText(LiveConfig.getDesc());
-                break;
-            case 2:
-                setCacheText();
-                Notify.dismiss();
-                mBinding.wallUrl.setText(WallConfig.getDesc());
-                break;
-        }
-    }
-
     @Override
     public void setSite(Site item) {
-        ApiConfig.get().setHome(item);
-        RefreshEvent.video();
-    }
-
-    @Override
-    public void onChanged() {
+        VodConfig.get().setHome(item);
     }
 
     @Override
@@ -211,111 +199,112 @@ public class SettingFragment extends BaseFragment implements ConfigCallback, Sit
         LiveConfig.get().setHome(item);
     }
 
+    @Override
+    public void setTheme(int color) {
+        Setting.putThemeColor(color);
+        RefreshEvent.theme();
+    }
+
     private void onVod(View view) {
-        ConfigDialog.create(this).type(type = 0).show();
+        ConfigDialog.create().vod().show(this);
     }
 
     private void onLive(View view) {
-        ConfigDialog.create(this).type(type = 1).show();
+        ConfigDialog.create().live().show(this);
     }
 
     private void onWall(View view) {
-        ConfigDialog.create(this).type(type = 2).show();
+        ConfigDialog.create().wall().show(this);
+    }
+
+    private boolean onVodEdit(View view) {
+        ConfigDialog.create().vod().edit().show(this);
+        return true;
+    }
+
+    private boolean onLiveEdit(View view) {
+        ConfigDialog.create().live().edit().show(this);
+        return true;
+    }
+
+    private boolean onWallEdit(View view) {
+        ConfigDialog.create().wall().edit().show(this);
+        return true;
     }
 
     private void onVodHome(View view) {
-        SiteDialog.create(this).all().show();
+        SiteDialog.create().search().change().show(this);
     }
 
     private void onLiveHome(View view) {
-        LiveDialog.create(this).show();
+        LiveDialog.show(this);
     }
 
     private void onVodHistory(View view) {
-        HistoryDialog.create(this).type(type = 0).show();
+        HistoryDialog.create().vod().show(this);
     }
 
     private void onLiveHistory(View view) {
-        HistoryDialog.create(this).type(type = 1).show();
+        HistoryDialog.create().live().show(this);
     }
 
-    private boolean onPlayerSetting(View view) {
+    private void onPlayer(View view) {
         getRoot().change(2);
-        return true;
+    }
+
+    private void onModule(View view) {
+        getRoot().change(6);
+    }
+
+    private void onThemeColor(View view) {
+        ThemeDialog.show(this);
     }
 
     private void onVersion(View view) {
-        Updater.get().force().release().start();
-    }
-
-    private boolean onVersionDev(View view) {
-        Updater.get().force().dev().start();
-        return true;
+        Updater.get().start(requireActivity(), true);
     }
 
     private void setWallDefault(View view) {
-        WallConfig.refresh(Setting.getWall() == 4 ? 1 : Setting.getWall() + 1);
+        Setting.putWall(Setting.getWall() == 4 ? 1 : Setting.getWall() + 1);
+        Setting.putWallType(0);
+        ConfigEvent.wall();
     }
 
     private void setWallRefresh(View view) {
-        Notify.progress(getActivity());
-        WallConfig.get().load(new Callback() {
-            @Override
-            public void success() {
-                Notify.dismiss();
-                setCacheText();
-            }
-        });
+        Setting.putWall(0);
+        WallConfig.get().load(getCallback());
     }
 
-    private void setPlayer(View view) {
-        int index = Setting.getPlayer();
-        Setting.putPlayer(index = index == player.length - 1 ? 0 : ++index);
-        mBinding.playerText.setText(player[index]);
+    private boolean onWallHistory(View view) {
+        HistoryDialog.create().wall().show(this);
+        return true;
     }
 
-    private void setDecode(View view) {
-        int index = Setting.getDecode();
-        Setting.putDecode(index = index == decode.length - 1 ? 0 : ++index);
-        mBinding.decodeText.setText(decode[index]);
-    }
-
-    private void setRender(View view) {
-        int index = Setting.getRender();
-        Setting.putRender(index = index == render.length - 1 ? 0 : ++index);
-        mBinding.renderText.setText(render[index]);
-    }
-
-    private void setScale(View view) {
-        new MaterialAlertDialogBuilder(getActivity()).setTitle(R.string.setting_scale).setNegativeButton(R.string.dialog_negative, null).setSingleChoiceItems(scale, Setting.getScale(), (dialog, which) -> {
-            mBinding.scaleText.setText(scale[which]);
-            Setting.putScale(which);
-            dialog.dismiss();
-        }).show();
+    private void setIncognito(View view) {
+        Setting.putIncognito(!Setting.isIncognito());
+        mBinding.incognitoText.setText(Setting.getSwitch(Setting.isIncognito()));
     }
 
     private void setSize(View view) {
-        new MaterialAlertDialogBuilder(getActivity()).setTitle(R.string.setting_size).setNegativeButton(R.string.dialog_negative, null).setSingleChoiceItems(size, Setting.getSize(), (dialog, which) -> {
+        new MaterialAlertDialogBuilder(requireActivity()).setTitle(R.string.setting_size).setNegativeButton(R.string.dialog_negative, null).setSingleChoiceItems(size, PlayerSetting.getSize(), (dialog, which) -> {
             mBinding.sizeText.setText(size[which]);
-            Setting.putSize(which);
+            PlayerSetting.putSize(which);
             RefreshEvent.size();
             dialog.dismiss();
         }).show();
     }
 
     private void setDoh(View view) {
-        new MaterialAlertDialogBuilder(getActivity()).setTitle(R.string.setting_doh).setNegativeButton(R.string.dialog_negative, null).setSingleChoiceItems(getDohList(), getDohIndex(), (dialog, which) -> {
-            setDoh(ApiConfig.get().getDoh().get(which));
+        new MaterialAlertDialogBuilder(requireActivity()).setTitle(R.string.setting_doh).setNegativeButton(R.string.dialog_negative, null).setSingleChoiceItems(getDohList(), getDohIndex(), (dialog, which) -> {
+            setDoh(VodConfig.get().getDoh().get(which));
             dialog.dismiss();
         }).show();
     }
 
     private void setDoh(Doh doh) {
-        OkHttp.get().setDoh(doh);
-        Notify.progress(getActivity());
+        OkHttp.dns().setDoh(doh);
         Setting.putDoh(doh.toString());
         mBinding.dohText.setText(doh.getName());
-        ApiConfig.load(Config.vod(), getCallback());
     }
 
     private void onCache(View view) {
@@ -327,22 +316,59 @@ public class SettingFragment extends BaseFragment implements ConfigCallback, Sit
         });
     }
 
-    @Override
-    public void onHiddenChanged(boolean hidden) {
-        if (hidden || player == null || decode == null) return;
-        mBinding.vodUrl.setText(ApiConfig.getDesc());
+    private void onBackup(View view) {
+        PermissionUtil.requestFile(this, allGranted -> BackupManager.backup(new Callback() {
+            @Override
+            public void success() {
+                Notify.show(R.string.backup_success);
+            }
+
+            @Override
+            public void error() {
+                Notify.show(R.string.backup_fail);
+            }
+        }));
+    }
+
+    private void onRestore(View view) {
+        PermissionUtil.requestFile(this, allGranted -> RestoreDialog.create().show(requireActivity(), new Callback() {
+            @Override
+            public void success() {
+                Notify.show(R.string.restore_success);
+                setOtherText();
+                initConfig();
+            }
+
+            @Override
+            public void error() {
+                Notify.show(R.string.restore_fail);
+            }
+        }));
+    }
+
+    private void initConfig() {
+        VodConfig.get().init().load(getCallback());
+        LiveConfig.get().init().load();
+        WallConfig.get().init().load();
+    }
+
+    @Subscribe(threadMode = ThreadMode.MAIN)
+    public void onConfigEvent(ConfigEvent event) {
+        if (event.type() != ConfigEvent.Type.COMMON) return;
+        mBinding.vodUrl.setText(VodConfig.getDesc());
         mBinding.liveUrl.setText(LiveConfig.getDesc());
         mBinding.wallUrl.setText(WallConfig.getDesc());
-        mBinding.dohText.setText(getDohList()[getDohIndex()]);
-        mBinding.playerText.setText(player[Setting.getPlayer()]);
-        mBinding.decodeText.setText(decode[Setting.getDecode()]);
+    }
+
+    @Override
+    public void onHiddenChanged(boolean hidden) {
+        if (hidden) return;
         setCacheText();
     }
 
     @Override
-    public void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (resultCode != Activity.RESULT_OK || requestCode != FileChooser.REQUEST_PICK_FILE) return;
-        setConfig(Config.find("file:/" + FileChooser.getPathFromUri(getContext(), data.getData()).replace(Path.rootPath(), ""), type));
+    public void onDestroyView() {
+        super.onDestroyView();
+        EventBus.getDefault().unregister(this);
     }
 }

@@ -1,14 +1,15 @@
 plugins {
-    id 'com.android.library'
+    alias libs.plugins.android.library
 }
 
 android {
-    compileSdk 33
+    namespace = 'com.tvbus.engine'
+
+    compileSdk libs.versions.compileSdk.get().toInteger()
 
     defaultConfig {
-        minSdk 21
-        targetSdk 28
-        //noinspection ChromeOsAbiSupport
+        minSdk libs.versions.minSdk.get().toInteger()
+        targetSdk libs.versions.targetSdk.get().toInteger()
         ndk { abiFilters "armeabi-v7a" }
     }
 }

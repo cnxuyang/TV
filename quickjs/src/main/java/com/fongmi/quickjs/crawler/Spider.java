@@ -1,240 +1,389 @@
 package com.fongmi.quickjs.crawler;
 
 import android.content.Context;
-import android.util.Base64;
 
-import com.fongmi.quickjs.bean.Res;
-import com.fongmi.quickjs.method.Function;
+import com.fongmi.quickjs.Console;
+import com.fongmi.quickjs.QuickJS;
+import com.fongmi.quickjs.QuickJSContext;
+import com.fongmi.quickjs.QuickJSLoader;
+import com.fongmi.quickjs.host.Host;
 import com.fongmi.quickjs.method.Global;
-import com.fongmi.quickjs.method.Local;
-import com.fongmi.quickjs.utils.JSUtil;
+import com.fongmi.quickjs.method.Invocation;
 import com.fongmi.quickjs.utils.Module;
+import com.github.catvod.crawler.SpiderDebug;
 import com.github.catvod.utils.Json;
-import com.github.catvod.utils.Path;
-import com.whl.quickjs.android.QuickJSLoader;
-import com.whl.quickjs.wrapper.JSArray;
-import com.whl.quickjs.wrapper.JSMethod;
-import com.whl.quickjs.wrapper.JSObject;
-import com.whl.quickjs.wrapper.QuickJSContext;
+import com.github.catvod.utils.RuntimeModule;
 
 import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+import org.json.JSONTokener;
 
 import java.io.ByteArrayInputStream;
-import java.lang.reflect.Method;
-import java.util.Arrays;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
-import java.util.concurrent.Callable;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
+import java.util.StringJoiner;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 import dalvik.system.DexClassLoader;
 
 public class Spider extends com.github.catvod.crawler.Spider {
 
-    private final ExecutorService executor;
+    private static final long DESTROY_TIMEOUT = 5000;
     private final DexClassLoader dex;
-    private QuickJSContext ctx;
-    private JSObject jsObject;
-    private final String key;
     private final String api;
+    private final Host host;
+    private final Module module;
 
-    public Spider(String key, String api, DexClassLoader dex) throws Exception {
-        this.key = "__" + UUID.randomUUID().toString().replace("-", "") + "__";
-        this.executor = Executors.newSingleThreadExecutor();
+    private QuickJS ctx;
+    private volatile Global global;
+    private volatile boolean closed;
+    private volatile boolean destroyed;
+
+    public Spider(String api, DexClassLoader dex) {
+        this(api, dex, Host.NONE);
+    }
+
+    public Spider(String api, DexClassLoader dex, Host host) {
+        this(api, dex, host, new Module());
+    }
+
+    public Spider(String api, DexClassLoader dex, Host host, Module module) {
         this.api = api;
         this.dex = dex;
-        initializeJS();
+        this.host = host;
+        this.module = module;
     }
 
-    private void submit(Runnable runnable) {
-        executor.submit(runnable);
-    }
-
-    private <T> Future<T> submit(Callable<T> callable) {
-        return executor.submit(callable);
+    private void await(CompletableFuture<Object> future) throws Exception {
+        if (closed) future.cancel(false);
+        try {
+            future.get();
+        } catch (InterruptedException error) {
+            future.cancel(false);
+            Thread.currentThread().interrupt();
+            throw error;
+        }
     }
 
     private Object call(String func, Object... args) throws Exception {
-        return executor.submit((Function.call(jsObject, func, args))).get();
+        try (Invocation current = new Invocation()) {
+            return call(current, func, args);
+        }
+    }
+
+    private Object call(Invocation current, String func, Object... args) throws Exception {
+        current.timeout("destroy".equals(func) || "stopDanmaku".equals(func) ? DESTROY_TIMEOUT : host.getCallTimeout());
+        CompletableFuture<Object> result = global.call(func, future -> beginCall(current, func), global::endCall, args);
+        current.bind(result);
+        try {
+            return "destroy".equals(func) ? result.join() : result.get();
+        } catch (InterruptedException error) {
+            result.cancel(false);
+            current.cancel();
+            Thread.currentThread().interrupt();
+            throw error;
+        } finally {
+            logMetrics(current, func);
+        }
+    }
+
+    private void beginCall(Invocation current, String func) {
+        if (closed && !"destroy".equals(func)) throw new IllegalStateException("Spider closed");
+        global.beginCall(current);
+    }
+
+    private void logMetrics(Invocation current, String func) {
+        Invocation.Metrics metrics = current.metrics();
+        SpiderDebug.log("quickjs", "%s total=%.2fms queue=%.2fms owner=%.2fms net=%.2fms html=%.2fms netOps=%d pending=%d streams=%d", func, metrics.elapsedNanos() / 1e6, metrics.queuedNanos() / 1e6, metrics.ownerNanos() / 1e6, metrics.networkNanos() / 1e6, metrics.htmlNanos() / 1e6, metrics.networkOperations(), metrics.pending(), metrics.streams());
     }
 
     @Override
     public void init(Context context, String extend) throws Exception {
-        call("init", Json.valid(extend) ? ctx.parse(extend) : extend);
+        try {
+            initializeJS();
+            call("init", extend);
+        } catch (Exception | Error error) {
+            closeContext(closeResources(error));
+            throw error;
+        }
     }
 
     @Override
     public String homeContent(boolean filter) throws Exception {
-        return (String) call("home", filter);
+        return (String) call("homeContent", filter);
     }
 
     @Override
     public String homeVideoContent() throws Exception {
-        return (String) call("homeVod");
+        return (String) call("homeVideoContent");
     }
 
     @Override
     public String categoryContent(String tid, String pg, boolean filter, HashMap<String, String> extend) throws Exception {
-        JSObject obj = submit(() -> JSUtil.toObj(ctx, extend)).get();
-        return (String) call("category", tid, pg, filter, obj);
+        return (String) call("categoryContent", tid, pg, filter, new QuickJS.Json(new JSONObject(extend).toString()));
     }
 
     @Override
     public String detailContent(List<String> ids) throws Exception {
-        return (String) call("detail", ids.get(0));
+        return (String) call("detailContent", (Object) ids.toArray());
     }
 
     @Override
     public String searchContent(String key, boolean quick) throws Exception {
-        return (String) call("search", key, quick);
+        return searchContent(key, quick, "1");
     }
 
     @Override
     public String searchContent(String key, boolean quick, String pg) throws Exception {
-        return (String) call("search", key, quick, pg);
+        return (String) call("searchContent", key, quick, pg);
     }
 
     @Override
     public String playerContent(String flag, String id, List<String> vipFlags) throws Exception {
-        JSArray array = submit(() -> JSUtil.toArray(ctx, vipFlags)).get();
-        return (String) call("play", flag, id, array);
+        return (String) call("playerContent", flag, id, vipFlags.toArray());
+    }
+
+    @Override
+    public String liveContent(String url) throws Exception {
+        return (String) call("liveContent", url);
     }
 
     @Override
     public boolean manualVideoCheck() throws Exception {
-        return (Boolean) call("sniffer");
+        return (Boolean) call("manualVideoCheck");
     }
 
     @Override
     public boolean isVideoFormat(String url) throws Exception {
-        return (Boolean) call("isVideo", url);
+        return (Boolean) call("isVideoFormat", url);
     }
 
     @Override
-    public Object[] proxyLocal(Map<String, String> params) throws Exception {
-        if ("catvod".equals(params.get("from"))) return proxy2(params);
-        else return submit(() -> proxy1(params)).get();
+    public Object[] proxy(Map<String, String> params) throws Exception {
+        try (Invocation current = new Invocation(true)) {
+            Object[] array = (Object[]) call(current, "proxy", new QuickJS.Json(new JSONObject(params).toString()));
+            return proxyResponse(current, array);
+        }
     }
 
     @Override
-    public void destroy() {
-        submit(() -> {
-            executor.shutdownNow();
-            ctx.destroy();
-        });
+    public String action(String action) throws Exception {
+        return (String) call("action", action);
+    }
+
+    @Override
+    public AutoCloseable danmaku(String id, Consumer<JSONObject> emit) throws Exception {
+        int token = global.addDanmaku(emit);
+        try {
+            call("startDanmaku", id, token);
+        } catch (Exception | Error error) {
+            global.removeDanmaku(token);
+            throw error;
+        }
+        AtomicBoolean closed = new AtomicBoolean();
+        return () -> {
+            if (!closed.compareAndSet(false, true)) return;
+            global.removeDanmaku(token);
+            if (!this.closed) call("stopDanmaku", token);
+        };
+    }
+
+    @Override
+    public synchronized void close() {
+        throwFailure(closeResources(null));
+    }
+
+    private synchronized Throwable closeResources(Throwable failure) {
+        if (closed) return failure;
+        closed = true;
+        failure = cancelRequests(failure);
+        failure = cancelPending(failure);
+        return closeHost(failure);
+    }
+
+    private Throwable closeHost(Throwable failure) {
+        try {
+            super.close();
+        } catch (RuntimeException | Error error) {
+            if (failure == null) failure = error;
+            else if (failure != error) failure.addSuppressed(error);
+        }
+        return failure;
+    }
+
+    @Override
+    public synchronized void destroy() {
+        if (destroyed) return;
+        destroyed = true;
+        Throwable failure = closeResources(null);
+        failure = destroyScript(failure);
+        failure = closeContext(failure);
+        throwFailure(failure);
+    }
+
+    private void throwFailure(Throwable failure) {
+        if (failure instanceof RuntimeException error) throw error;
+        if (failure instanceof Error error) throw error;
+        if (failure != null) throw new IllegalStateException("Cannot destroy JavaScript spider", failure);
+    }
+
+    private Throwable cancelRequests(Throwable failure) {
+        try {
+            if (global != null) global.cancelRequests();
+        } catch (RuntimeException | Error error) {
+            if (failure == null) failure = error;
+            else if (failure != error) failure.addSuppressed(error);
+        }
+        return failure;
+    }
+
+    private Throwable cancelPending(Throwable failure) {
+        try {
+            if (ctx != null) ctx.cancelPending();
+        } catch (RuntimeException | Error error) {
+            if (failure == null) failure = error;
+            else if (failure != error) failure.addSuppressed(error);
+        }
+        return failure;
+    }
+
+    private Throwable destroyScript(Throwable failure) {
+        try {
+            if (global != null) call("destroy");
+        } catch (Exception | Error error) {
+            if (failure == null) failure = error;
+            else if (failure != error) failure.addSuppressed(error);
+        }
+        return failure;
+    }
+
+    private Throwable closeContext(Throwable failure) {
+        try {
+            if (ctx != null) ctx.close();
+        } catch (RuntimeException | Error error) {
+            if (failure == null) failure = error;
+            else if (failure != error) failure.addSuppressed(error);
+        }
+        return failure;
     }
 
     private void initializeJS() throws Exception {
-        submit(() -> {
-            if (ctx == null) createCtx();
-            if (dex != null) createDex();
-            ctx.evaluateModule(getContent(), api);
-            jsObject = (JSObject) ctx.getProperty(ctx.getGlobalObject(), key);
+        ctx = new QuickJS(QuickJSLoader::init);
+        ctx.submit(this::bindGlobals).get();
+        ctx.setModuleLoader(module).get();
+        ctx.submit(() -> {
+            createFun();
             return null;
         }).get();
+        createObj();
     }
 
-    private void createCtx() {
-        ctx = QuickJSContext.create();
-        QuickJSLoader.initConsoleLog(ctx);
-        Global.create(ctx, executor).setProperty();
-        ctx.getGlobalObject().setProperty("local", Local.class);
-        ctx.getGlobalObject().getContext().evaluate(Path.asset("js/lib/http.js"));
+    private Object bindGlobals() {
+        ctx.setUnhandledRejectionListener(SpiderDebug::log).join();
+        Console.install(ctx).join();
+        global = Global.create(ctx, host, siteKey, api);
+        return null;
     }
 
-    private void createDex() {
+    private void createFun() {
+        if (dex == null) return;
         try {
-            JSObject obj = ctx.createNewJSObject();
-            Class<?> clz = dex.loadClass("com.github.catvod.js.Method");
-            Class<?>[] classes = clz.getDeclaredClasses();
-            ctx.getGlobalObject().setProperty("jsapi", obj);
-            if (classes.length == 0) invokeSingle(clz, obj);
-            if (classes.length >= 1) invokeMultiple(clz, obj);
-        } catch (Throwable e) {
-            e.printStackTrace();
+            Class<?> clz = dex.loadClass("com.github.catvod.js.Function");
+            clz.getDeclaredConstructor(QuickJSContext.class).newInstance(new QuickJSContext(ctx));
+        } catch (ClassNotFoundException ignored) {
+        } catch (ReflectiveOperationException error) {
+            throw new IllegalStateException("Cannot initialize JavaScript JAR functions", error);
         }
     }
 
-    private void invokeSingle(Class<?> clz, JSObject jsObj) throws Throwable {
-        invoke(clz, jsObj, clz.getDeclaredConstructor(QuickJSContext.class).newInstance(ctx));
+    private void createObj() throws Exception {
+        String content = module.load(api);
+        evaluateModule(content, api);
+        evaluateModule(String.format(RuntimeModule.QUICKJS.readAsset("js/lib/spider.js"), JSONObject.quote(api)), api + "#spider");
     }
 
-    private void invokeMultiple(Class<?> clz, JSObject jsObj) throws Throwable {
-        for (Class<?> subClz : clz.getDeclaredClasses()) {
-            Object javaObj = subClz.getDeclaredConstructor(clz).newInstance(clz.getDeclaredConstructor(QuickJSContext.class).newInstance(ctx));
-            JSObject subObj = ctx.createNewJSObject();
-            invoke(subClz, subObj, javaObj);
-            jsObj.setProperty(subClz.getSimpleName(), subObj);
+    private void evaluateModule(String source, String name) throws Exception {
+        try (Invocation current = new Invocation()) {
+            current.timeout(host.getCallTimeout());
+            CompletableFuture<Object> result = ctx.evaluateModule(source, name, future -> global.beginCall(current), global::endCall);
+            current.bind(result);
+            await(result);
         }
     }
 
-    private void invoke(Class<?> clz, JSObject jsObj, Object javaObj) {
-        for (Method method : clz.getMethods()) {
-            if (!method.isAnnotationPresent(JSMethod.class)) continue;
-            invoke(jsObj, method, javaObj);
+    private Object[] proxyResponse(Invocation current, Object[] array) throws Exception {
+        if (array == null || array.length < 3) throw new IllegalArgumentException("Proxy response requires status, MIME and body");
+        int code = proxyCode(array[0]);
+        if (!(array[1] instanceof String mime)) throw new IllegalArgumentException("Proxy response MIME requires a string");
+        Map<String, String> headers = proxyHeaders(array.length > 3 ? array[3] : null);
+        InputStream body = proxyBody(current, array[2]);
+        return new Object[]{code, mime, body, headers};
+    }
+
+    private int proxyCode(Object value) {
+        if (!(value instanceof Number number)) throw new IllegalArgumentException("Proxy response status requires an integer from 100 to 599");
+        int code = number.intValue();
+        if (number.doubleValue() != code || code < 100 || code > 599) throw new IllegalArgumentException("Proxy response status requires an integer from 100 to 599");
+        return code;
+    }
+
+    private Map<String, String> proxyHeaders(Object header) throws JSONException {
+        if (header == null) return null;
+        if (!(header instanceof QuickJS.Json(String text))) throw new IllegalArgumentException("Proxy response headers require an object");
+        JSONObject object = new JSONObject(text);
+        Map<String, String> headers = new LinkedHashMap<>();
+        for (Iterator<String> keys = object.keys(); keys.hasNext(); ) {
+            String key = keys.next();
+            headers.put(key, headerValue(object.get(key)));
         }
+        return headers;
     }
 
-    private void invoke(JSObject jsObj, Method method, Object javaObj) {
-        jsObj.setProperty(method.getName(), args -> {
-            try {
-                return method.invoke(javaObj, args);
-            } catch (Throwable e) {
-                return null;
-            }
-        });
-    }
-
-    private String getContent() {
-        String global = "globalThis." + key;
-        String content = Module.get().load(api);
-        if (content.contains("__jsEvalReturn")) {
-            ctx.evaluate("req = http");
-            return content.concat(global).concat(" = __jsEvalReturn()");
-        } else if (content.contains("__JS_SPIDER__")) {
-            return content.replace("__JS_SPIDER__", global);
-        } else {
-            return content.replaceAll("export default.*?[{]", global + " = {");
+    private String headerValue(Object value) throws JSONException {
+        if (value instanceof String text) return text;
+        if (!(value instanceof JSONArray values)) throw new IllegalArgumentException("Invalid proxy response header");
+        StringJoiner joined = new StringJoiner(", ");
+        for (int i = 0; i < values.length(); i++) {
+            if (!(values.get(i) instanceof String text)) throw new IllegalArgumentException("Invalid proxy response header");
+            joined.add(text);
         }
+        return joined.toString();
     }
 
-    private Object[] proxy1(Map<String, String> params) throws Exception {
-        JSObject object = JSUtil.toObj(ctx, params);
-        JSONArray array = new JSONArray(((JSArray) jsObject.getJSFunction("proxy").call(object)).stringify());
-        Object[] result = new Object[3];
-        result[0] = array.opt(0);
-        result[1] = array.opt(1);
-        result[2] = getStream(array.opt(2));
-        return result;
+    private InputStream proxyBody(Invocation current, Object value) throws JSONException {
+        if (value instanceof QuickJS.Json(String text)) value = new JSONTokener(text).nextValue();
+        if (value instanceof JSONObject stream && stream.has("$tvStream")) return current.takeStream(stream.getString("$tvStream"));
+        if (value instanceof byte[] bytes) return new ByteArrayInputStream(bytes);
+        if (value instanceof String text) return new ByteArrayInputStream(text.getBytes(StandardCharsets.UTF_8));
+        if (value instanceof Object[] array) return new ByteArrayInputStream(proxyBytes(array));
+        if (value instanceof JSONArray array) return new ByteArrayInputStream(proxyBytes(array));
+        throw new IllegalArgumentException("Proxy response body requires text or bytes");
     }
 
-    private Object[] proxy2(Map<String, String> params) throws Exception {
-        String url = params.get("url");
-        String header = params.get("header");
-        JSArray array = submit(() -> JSUtil.toArray(ctx, Arrays.asList(url.split("/")))).get();
-        Object object = submit(() -> ctx.parse(header)).get();
-        String json = (String) call("proxy", array, object);
-        Res res = Res.objectFrom(json);
-        Object[] result = new Object[3];
-        result[0] = 200;
-        result[1] = "application/octet-stream";
-        result[2] = new ByteArrayInputStream(Base64.decode(res.getContent(), Base64.DEFAULT));
-        return result;
+    private byte[] proxyBytes(Object[] array) {
+        byte[] bytes = new byte[array.length];
+        for (int i = 0; i < bytes.length; i++) bytes[i] = proxyByte(array[i]);
+        return bytes;
     }
 
-    private ByteArrayInputStream getStream(Object o) {
-        if (o instanceof JSONArray) {
-            JSONArray a = (JSONArray) o;
-            byte[] bytes = new byte[a.length()];
-            for (int i = 0; i < a.length(); i++) bytes[i] = (byte) a.optInt(i);
-            return new ByteArrayInputStream(bytes);
-        } else {
-            return new ByteArrayInputStream(o.toString().getBytes());
-        }
+    private byte[] proxyBytes(JSONArray array) {
+        byte[] bytes = new byte[array.length()];
+        for (int i = 0; i < bytes.length; i++) bytes[i] = proxyByte(array.opt(i));
+        return bytes;
+    }
+
+    private byte proxyByte(Object value) {
+        if (!(value instanceof Number number)) throw new IllegalArgumentException("Proxy bytes must be integers from 0 to 255");
+        int byteValue = number.intValue();
+        if (number.doubleValue() != byteValue || byteValue < 0 || byteValue > 255) throw new IllegalArgumentException("Proxy bytes must be integers from 0 to 255");
+        return (byte) byteValue;
     }
 }
-

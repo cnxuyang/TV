@@ -8,22 +8,24 @@ import android.view.ViewGroup;
 import androidx.annotation.NonNull;
 import androidx.recyclerview.widget.RecyclerView;
 
-import com.fongmi.android.tv.Setting;
-import com.fongmi.android.tv.api.ApiConfig;
+import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.bean.Site;
 import com.fongmi.android.tv.databinding.AdapterSiteBinding;
+import com.fongmi.android.tv.setting.Setting;
 
+import java.util.ArrayList;
 import java.util.List;
 
 public class SiteAdapter extends RecyclerView.Adapter<SiteAdapter.ViewHolder> {
 
-    private final OnClickListener mListener;
+    private final OnClickListener listener;
     private final List<Site> mItems;
     private int type;
 
     public SiteAdapter(OnClickListener listener) {
-        this.mListener = listener;
-        this.mItems = ApiConfig.get().getSites();
+        this.listener = listener;
+        this.mItems = new ArrayList<>();
+        this.addAll();
     }
 
     public interface OnClickListener {
@@ -44,6 +46,14 @@ public class SiteAdapter extends RecyclerView.Adapter<SiteAdapter.ViewHolder> {
         setEnable(type == 3);
     }
 
+    private void addAll() {
+        for (Site site : VodConfig.get().getSites()) if (!site.isHide()) mItems.add(site);
+    }
+
+    public List<Site> getItems() {
+        return mItems;
+    }
+
     @Override
     public int getItemCount() {
         return mItems.size();
@@ -60,9 +70,7 @@ public class SiteAdapter extends RecyclerView.Adapter<SiteAdapter.ViewHolder> {
         Site item = mItems.get(position);
         holder.binding.text.setText(item.getName());
         holder.binding.check.setChecked(getChecked(item));
-        holder.binding.text.setSelected(item.isActivated());
-        holder.binding.text.setActivated(item.isActivated());
-        holder.binding.check.setEnabled(type != 1 || item.getSearchable() != 0);
+        holder.binding.text.setSelected(item.isSelected());
         holder.binding.check.setVisibility(type == 0 ? View.GONE : View.VISIBLE);
         holder.binding.getRoot().setOnLongClickListener(v -> setLongListener(item));
         holder.binding.getRoot().setOnClickListener(v -> setListener(item, position));
@@ -72,33 +80,30 @@ public class SiteAdapter extends RecyclerView.Adapter<SiteAdapter.ViewHolder> {
     private boolean getChecked(Site item) {
         if (type == 1) return item.isSearchable();
         if (type == 2) return item.isChangeable();
-        if (type == 3) return !item.isRecordable();
         return false;
     }
 
     private void setListener(Site item, int position) {
-        if (type == 0) mListener.onItemClick(item);
-        if (type == 1) item.setSearchable(!item.isSearchable()).save();
-        if (type == 2) item.setChangeable(!item.isChangeable()).save();
-        if (type == 3) item.setRecordable(!item.isRecordable()).save();
+        if (type == 0) listener.onItemClick(item);
+        if (type == 1) item.setSearchable(!item.isSearchable()).saveSettings();
+        if (type == 2) item.setChangeable(!item.isChangeable()).saveSettings();
         if (type != 0) notifyItemChanged(position);
     }
 
     private boolean setLongListener(Site item) {
         if (type == 1) setEnable(!item.isSearchable());
         if (type == 2) setEnable(!item.isChangeable());
-        if (type == 3) setEnable(!item.isRecordable());
         return true;
     }
 
     private void setEnable(boolean enable) {
-        if (type == 1) for (Site site : ApiConfig.get().getSites()) site.setSearchable(enable).save();
-        if (type == 2) for (Site site : ApiConfig.get().getSites()) site.setChangeable(enable).save();
-        if (type == 3) for (Site site : ApiConfig.get().getSites()) site.setRecordable(enable).save();
+        if (type == 1) for (Site site : mItems) site.setSearchable(enable);
+        if (type == 2) for (Site site : mItems) site.setChangeable(enable);
+        if (type == 1 || type == 2) Site.saveSettings(mItems);
         notifyItemRangeChanged(0, getItemCount());
     }
 
-    static class ViewHolder extends RecyclerView.ViewHolder {
+    public class ViewHolder extends RecyclerView.ViewHolder {
 
         private final AdapterSiteBinding binding;
 

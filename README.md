@@ -1,30 +1,24 @@
-# 影視
+# 影視TV
 
-### 基於 CatVod 項目
+Android TV、手機、平板都能用，支援本地檔案與網址播放。
 
-https://github.com/CatVodTVOfficial/CatVodTVJarLoader
+[使用指南](https://fongmi.github.io/TV) · [討論群組](https://t.me/fongmi_official)
 
-### 點播欄位
-<pre><code>searchable：搜索    (0：關閉、1：啟用)  
-changeable：換源    (0：關閉、1：啟用)
-playerType：播放器  (1：IJK、2：EXO)</code></pre>
+## 主要功能
 
-### 直播欄位
-<pre><code>ua：用戶代理
-referer：參照位址
-epg：節目網址
-logo：台標網址
-pass：是否免密碼
-boot：是否自動開啟
-playerType：播放器</code></pre>
+- **瀏覽**：分類篩選、跨站搜尋、收藏、播放記錄與無痕模式。
+- **播放**：倍速、字幕、彈幕、片段跳過、畫中畫與背景音訊。
+- **直播**：分組選台、節目表、頻道收藏與線路切換。
+- **操作**：電視遙控器、手機手勢、DLNA 投放與接收。
+- **互通**：網頁遙控、檔案傳輸、記錄同步與 Android Auto。
 
-### 配置範例
-[點播-線上](other/sample/vod/online.json)  
-[點播-本地](other/sample/vod/offline.json)  
-[直播-線上](other/sample/live/online.json)  
-[直播-本地](other/sample/live/offline.json)
+爬蟲開發說明與 Java、Python、QuickJS 範例見 [CatVodSpider](https://github.com/FongMi/CatVodSpider)。
 
-### 飛機群
-[討論群組](https://t.me/fongmi_offical)  
-[發布頻道](https://t.me/fongmi_release)
+## Star History
 
+<a href="https://www.star-history.com/?repos=FongMi%2FTV&amp;type=date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=FongMi/TV&amp;type=date&amp;theme=dark" />
+    <img alt="FongMi/TV Star History" src="https://api.star-history.com/chart?repos=FongMi/TV&amp;type=date" />
+  </picture>
+</a>
